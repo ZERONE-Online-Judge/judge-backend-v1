@@ -19,6 +19,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator
 from app import scoring
 from app.problem_languages import ProblemStatements, validate_statement_fields
+from app.problem_codes import normalize_problem_code
 from app.judge_languages import LANGUAGES, ProgrammingLanguages
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -409,9 +410,8 @@ def export_archive(contest_id: str, problem_id: str, *, session=None):
 
 
 def import_archive(source, contest_id: str, division_id: str, problem_code: str, display_order: int | None = None, *, editor_context: dict | None = None, update_context: dict | None = None):
-    code = problem_code.strip()
-    if not code or len(code) > 16 or any(ord(c) < 32 for c in code):
-        raise invalid('문제 번호는 1~16자로 입력해 주세요.')
+    # Updates preserve ZOJ's existing routing code; new imports choose a code.
+    code = problem_code if update_context else normalize_problem_code(problem_code)
     written = []
     committed = False
     try:

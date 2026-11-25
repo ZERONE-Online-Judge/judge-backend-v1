@@ -5,6 +5,7 @@ from fastapi import APIRouter, Query, Request
 from sqlalchemy import select
 from app.database import SessionLocal
 from app.orm_models import ContestDivisionRow, ContestRow, ProblemRow
+from app.problem_codes import normalize_problem_code
 from app.services.authz import has_contest_permission
 from app.services.editor_bridge import identity, staff
 from app.services.errors import AppError
@@ -58,8 +59,9 @@ async def receive_problem(contest_id: str, request: Request,
     email, content_hash = identity(request)
     with SessionLocal() as db:
         staff(db, email, contest_id)
+    problem_code = normalize_problem_code(problem_code)
     operation_key = hashlib.sha256((email + "\n" + operation_id).encode()).hexdigest()
-    fingerprint = hashlib.sha256(json.dumps([contest_id, division_id, problem_code.strip(), content_hash], ensure_ascii=False).encode()).hexdigest()
+    fingerprint = hashlib.sha256(json.dumps([contest_id, division_id, problem_code, content_hash], ensure_ascii=False).encode()).hexdigest()
     context = {"email": email, "operation_key": operation_key, "request_digest": fingerprint, "request_id": request.state.request_id}
     def handle(source):
         digest = hashlib.sha256()

@@ -8,6 +8,7 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
+from app.problem_codes import normalize_problem_code
 from app.routers.operator import _require_contest_mutation_open
 from app.services.authz import require_contest_staff
 from app.services.errors import AppError
@@ -136,5 +137,6 @@ async def import_problem_archive(contest_id: str, request: Request,
                                  display_order: int | None = Query(default=None, ge=1, le=1_000_000)):
     require_contest_staff(request, contest_id, 'contest.problem.manage')
     _require_contest_mutation_open(contest_id)
+    problem_code = normalize_problem_code(problem_code)
     result = await _receive(request, lambda source: import_archive(source, contest_id, division_id, problem_code, display_order))
     return ok(request, result)

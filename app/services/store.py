@@ -21,6 +21,7 @@ from app.services.participant_access import require_participant_access
 from app.services.judging_inputs import require_active_testcases, TEST_BASED_KINDS, QUEUED_TESTCASES_NOT_READY
 from app.settings import settings
 from app.problem_languages import validate_statement_fields
+from app.problem_codes import normalize_problem_code
 from app.presentation_alerts import PRESENTATION_ALERT_FIELDS, default_alert_minutes, normalize_alert_minutes
 from app.judge_languages import DEFAULT_LANGUAGES, LANGUAGES, NEW_LANGUAGES, RUNTIME_CAPABILITY, require_allowed, validate_languages
 from app.services.package_builder import is_editor_source_asset
@@ -3899,6 +3900,7 @@ class DbStore:
         editorial_translations: dict | None = None,
         allowed_languages: list[str] | None = None,
     ) -> Problem:
+        problem_code = normalize_problem_code(problem_code)
         with self._session() as db:
             division = db.get(ContestDivisionRow, division_id)
             if not division or division.contest_id != contest_id:
@@ -3918,7 +3920,11 @@ class DbStore:
                 display_order=display_order,
             )
             db.add(row)
-            db.commit()
+            try:
+                db.commit()
+            except IntegrityError as error:
+                db.rollback()
+                raise AppError(422, "validation_error", "problem code already exists in this division") from error
             db.refresh(row)
             return _problem(row)
 
@@ -4009,6 +4015,7 @@ class DbStore:
             if not division or division.contest_id != contest_id:
                 raise ValueError("division not found")
 
+            code = normalize_problem_code(source.problem_code if problem_code is None else problem_code)
             target_problem_id = new_id()
             next_display_order = display_order
             if next_display_order is None:
@@ -4018,7 +4025,7 @@ class DbStore:
                 problem_id=target_problem_id,
                 contest_id=contest_id,
                 division_id=target_division_id,
-                problem_code=(problem_code or source.problem_code).strip(),
+                problem_code=code,
                 title=source.title,
                 statement=source.statement,
                 editorial=source.editorial or "",
@@ -4032,7 +4039,11 @@ class DbStore:
                 display_order=next_display_order,
             )
             db.add(target)
-            db.flush()
+            try:
+                db.flush()
+            except IntegrityError as error:
+                db.rollback()
+                raise ValueError("problem code already exists in this division") from error
 
             def copied_storage_key(storage_key: str) -> str:
                 source_marker = f"/problems/{source_problem_id}/"
@@ -4134,16 +4145,14 @@ class DbStore:
                     values.get("editorial_translations") if values.get("editorial_translations") is not None else row.editorial_translations or {}))
             if "allowed_languages" in values:
                 values["allowed_languages"] = validate_languages(values["allowed_languages"])
+            if values.get("problem_code") is not None:
+                values["problem_code"] = normalize_problem_code(values["problem_code"])
             for key, value in values.items():
                 if value is not None:
                     if key == "division_id":
                         division = db.get(ContestDivisionRow, value)
                         if not division or division.contest_id != contest_id:
                             raise ValueError("division not found")
-                    if key == "problem_code":
-                        value = str(value).strip()
-                        if not value:
-                            raise ValueError("problem code is required")
                     setattr(row, key, value)
             try:
                 db.commit()
