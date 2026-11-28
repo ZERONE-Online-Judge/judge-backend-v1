@@ -163,6 +163,8 @@ class ContestSettingsUpdateRequest(BaseModel):
     problem_access_after_end: ContestResourceAccess | None = None
     scoreboard_public_during_contest: bool | None = None
     hide_participation_counts_before_start: bool | None = None
+    show_staff_credits_before_end: bool | None = Field(default=None, strict=True)
+    show_staff_credits_after_end: bool | None = Field(default=None, strict=True)
     presentation_freeze_alert_minutes: AlertMinutes = Field(default_factory=default_alert_minutes)
     presentation_end_alert_minutes: AlertMinutes = Field(default_factory=default_alert_minutes)
     scoreboard_access_after_end: ContestResourceAccess | None = None

@@ -125,6 +125,10 @@ def create_schema() -> None:
     if settings.database_url.startswith("sqlite"):
         with engine.begin() as connection:
             inspector = inspect(connection)
+            contest_columns = {column["name"] for column in inspector.get_columns("contests")}
+            for field in ("show_staff_credits_before_end", "show_staff_credits_after_end"):
+                if field not in contest_columns:
+                    connection.execute(text(f"ALTER TABLE contests ADD COLUMN {field} BOOLEAN NOT NULL DEFAULT true"))
             for table in ("submissions", "editor_judge_runs"):
                 if "progress_phase" not in {column["name"] for column in inspector.get_columns(table)}:
                     connection.execute(text(f"ALTER TABLE {table} ADD COLUMN progress_phase VARCHAR(32)"))

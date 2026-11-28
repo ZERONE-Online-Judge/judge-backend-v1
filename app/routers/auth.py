@@ -521,7 +521,8 @@ class ParticipantPreviewSessionRequest(BaseModel):
 
 
 @router.get("/auth/general/contests/{contest_id}/participant-preview")
-def participant_preview_options(contest_id: str, request: Request):
+def participant_preview_options(contest_id: str, request: Request, response: Response):
+    from app.services.contest_credits import contest_staff_credits
     from app.services.participant_preview import get_preview_participant, preview_account
     require_staff(request)
     token = bearer_token(request)
@@ -531,7 +532,15 @@ def participant_preview_options(contest_id: str, request: Request):
     if not contest:
         raise AppError(404, "not_found", "Contest not found.")
     participant = get_preview_participant(contest_id, token)
-    return ok(request, {"contest": contest.model_dump(mode="json"), "divisions": [division.model_dump(mode="json") for division in store.contest_divisions(contest_id)], "is_preview": True, "selected_division_id": participant["division"].division_id if participant else None})
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Vary"] = "Authorization"
+    return ok(request, {
+        "contest": contest.model_dump(mode="json"),
+        "divisions": [division.model_dump(mode="json") for division in store.contest_divisions(contest_id)],
+        "is_preview": True,
+        "selected_division_id": participant["division"].division_id if participant else None,
+        "staff_credits": contest_staff_credits(contest),
+    })
 
 
 @router.post("/auth/general/contests/{contest_id}/participant-preview-session")

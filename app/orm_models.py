@@ -26,6 +26,8 @@ class ContestRow(Base):
     scoring_mode: Mapped[str] = mapped_column(String(16), default="icpc", server_default="icpc")
     scoreboard_public_during_contest: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     hide_participation_counts_before_start: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    show_staff_credits_before_end: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    show_staff_credits_after_end: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     presentation_freeze_alert_minutes: Mapped[list[int]] = mapped_column(JSON, default=default_alert_minutes, server_default=text("'[30,20,10,5]'"))
     presentation_end_alert_minutes: Mapped[list[int]] = mapped_column(JSON, default=default_alert_minutes, server_default=text("'[30,20,10,5]'"))
     scoreboard_access_after_end: Mapped[str] = mapped_column(String(32), default="private")
