@@ -173,13 +173,21 @@ def test_end_time_switches_visibility_without_an_operator_action(context, monkey
 
 def test_admin_creation_accepts_visibility_and_preserves_public_defaults():
     admin = login('test3@zoj.com')
-    result = client.post('/api/admin/contests', headers=admin, json={'organization_name':'Host', 'visibility':'private', 'visibility_after_end':'private'})
+    result = client.post('/api/admin/contests', headers=admin, json={
+        'organization_name': 'Host',
+        'organizer_name': '운영위원회',
+        'sponsor_name': '후원 기관',
+        'visibility': 'private',
+        'visibility_after_end': 'private',
+    })
     assert result.status_code == 200, result.text
     contest = result.json()['data']
     assert (contest['visibility'], contest['visibility_after_end'], contest['status']) == ('private', 'private', 'draft')
     assert contest['notice_access_after_end'] == 'participants'
+    assert (contest['organization_name'], contest['organizer_name'], contest['sponsor_name']) == ('Host', '운영위원회', '후원 기관')
     default = client.post('/api/admin/contests', headers=admin, json={'organization_name':'Host'}).json()['data']
     assert default['visibility'] == default['visibility_after_end'] == 'public'
+    assert default['organizer_name'] == default['sponsor_name'] == ''
     assert client.post('/api/admin/contests', headers=admin, json={'organization_name':'Host', 'visibility':'participants'}).status_code == 422
 
 

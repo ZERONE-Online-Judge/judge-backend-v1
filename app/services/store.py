@@ -32,6 +32,7 @@ from app.models import (
     Contest,
     ContestDivision,
     ContestNotice,
+    ContestOverviewFormat,
     ContestQuestion,
     ContestQuestionAnswer,
     ContestResourceAccess,
@@ -172,7 +173,10 @@ def _contest(row: ContestRow, *, release_locked: bool = False, scoring_locked: b
         contest_id=row.contest_id,
         title=row.title,
         organization_name=row.organization_name,
+        organizer_name=row.organizer_name,
+        sponsor_name=row.sponsor_name,
         overview=row.overview,
+        overview_format=row.overview_format,
         status=ContestStatus(row.status),
         visibility=ContestVisibility(row.visibility or "public"),
         visibility_after_end=ContestVisibility(row.visibility_after_end or "public"),
@@ -842,6 +846,9 @@ class DbStore:
                 statuses[pid] = "accepted"
             elif status not in {"waiting", "preparing", "judging"} and statuses.get(pid) != "accepted":
                 statuses[pid] = "wrong"
+            else:
+                # Keep pending-only problems distinguishable from a missing attempt.
+                statuses.setdefault(pid, "unsolved")
         return statuses
 
     @staticmethod
@@ -2683,6 +2690,9 @@ class DbStore:
         visibility_after_end: ContestVisibility = ContestVisibility.PUBLIC,
         *,
         scoring_mode: str = "icpc",
+        overview_format: ContestOverviewFormat = "text",
+        organizer_name: str = "",
+        sponsor_name: str = "",
         freeze_submission_count_visible: bool = True,
         presentation_freeze_alert_minutes: list[int] | None = None,
         presentation_end_alert_minutes: list[int] | None = None,
@@ -2699,7 +2709,10 @@ class DbStore:
                 freeze_submission_count_visible=freeze_submission_count_visible,
                 title=title or f"{organization_name} Contest",
                 organization_name=organization_name,
+                organizer_name=organizer_name,
+                sponsor_name=sponsor_name,
                 overview=overview or f"{organization_name}에서 주최하는 대회입니다.",
+                overview_format=overview_format,
                 status=status.value,
                 visibility=visibility.value,
                 visibility_after_end=visibility_after_end.value,
@@ -3458,7 +3471,10 @@ class DbStore:
         allowed = {
             "title",
             "organization_name",
+            "organizer_name",
+            "sponsor_name",
             "overview",
+            "overview_format",
             "status",
             "visibility",
             "visibility_after_end",

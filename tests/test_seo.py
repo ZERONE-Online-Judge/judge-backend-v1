@@ -174,6 +174,8 @@ def test_metadata_and_sitemap_follow_publish_unpublish_and_notice_edits(public_c
     ("/operator/contests/any-id/settings", "대회 설정"),
     ("/operator/contests/any-id/guide", "운영 가이드"),
     ("/operator/contests/any-id/scoreboard/presentation", "프레젠테이션 스코어보드"),
+    ("/contests/any-id/intro", "대회 개요"),
+    ("/contests/any-id/me", "대회 내정보"),
     ("/contests/any-id/problems", "문제집"),
     ("/contests/any-id/problems/problem-id/editorial", "해설"),
     ("/contests/any-id/problems/problem-id/submit", "코드 제출"),

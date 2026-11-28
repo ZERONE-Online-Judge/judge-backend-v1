@@ -56,6 +56,46 @@ def test_audit_includes_server_side_dependent_changes(context):
     fields={change['field'] for change in last_audit(c,path)['details']['changes']}
     assert {'problem_access_after_end','editorial_access_after_end','mock_judging_enabled'} <= fields
 
+def test_contest_affiliations_can_be_set_and_cleared_independently(context):
+    contest_id = context["cid"]
+    settings_path = context["prefix"] + "/settings"
+    public_path = f"/api/public/contests/{contest_id}"
+    response = client.patch(
+        settings_path, headers=context["owner"],
+        json={"organizer_name": " 운영위원회 ", "sponsor_name": "후원 기관"},
+    )
+    assert response.status_code == 200, response.text
+    contest = client.get(public_path).json()["data"]["contest"]
+    assert contest["organization_name"] == context["contest"].organization_name
+    assert contest["organizer_name"] == "운영위원회"
+    assert contest["sponsor_name"] == "후원 기관"
+
+    response = client.patch(settings_path, headers=context["owner"], json={"sponsor_name": " "})
+    assert response.status_code == 200, response.text
+    contest = client.get(public_path).json()["data"]["contest"]
+    assert contest["organizer_name"] == "운영위원회"
+    assert contest["sponsor_name"] == ""
+
+def test_overview_edits_are_text_while_unrelated_updates_keep_legacy_content(context):
+    contest_id = context["cid"]
+    path = context["prefix"] + "/settings"
+    store.update_contest_settings(contest_id, overview="<p>Legacy</p>", overview_format="html")
+    response = client.patch(path, headers=context["owner"], json={"title": "New title"})
+    assert response.status_code == 200, response.text
+    assert store.contests[contest_id].overview_format == "html"
+    rejected = client.patch(
+        path, headers=context["owner"],
+        json={"overview": "# Invalid format", "overview_format": "markdown"},
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert store.contests[contest_id].overview == "<p>Legacy</p>"
+    edited = "<b>Literal text</b>\nSecond line"
+    response = client.patch(path, headers=context["owner"], json={"overview": edited})
+    assert response.status_code == 200, response.text
+    assert store.contests[contest_id].overview == edited
+    assert store.contests[contest_id].overview_format == "text"
+
+
 def test_failed_request_never_claims_a_change(context):
     c=context;path=c['prefix']+'/settings'
     response=client.patch(path, headers=c['viewer'], json={'title':'forbidden'})

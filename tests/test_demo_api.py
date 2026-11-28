@@ -3346,6 +3346,12 @@ def test_problem_solve_status_uses_live_participant_results_during_scoreboard_fr
     problem_id = problem.json()["data"]["problem_id"]
     ensure_judging_inputs(problem_id)
     set_contest_running(contest_id)
+    problem_path = f"/api/contests/{contest_id}/problems/{problem_id}"
+    participant_headers = auth_headers(login["access_token"])
+    initial = client.get(problem_path, headers=participant_headers)
+    assert initial.status_code == 200, initial.text
+    assert initial.json()["data"]["solve_status"] == "unsolved"
+    assert initial.json()["data"]["has_attempted"] is False
 
     wrong_submission = client.post(
         f"/api/contests/{contest_id}/problems/{problem_id}/submissions",
@@ -3354,6 +3360,10 @@ def test_problem_solve_status_uses_live_participant_results_during_scoreboard_fr
     )
     assert wrong_submission.status_code == 200
     wrong_submission_data = wrong_submission.json()["data"]
+    pending = client.get(problem_path, headers=participant_headers)
+    assert pending.status_code == 200, pending.text
+    assert pending.json()["data"]["solve_status"] == "unsolved"
+    assert pending.json()["data"]["has_attempted"] is True
 
     node_secret = f"freeze-status-{uuid4().hex[:6]}"
     node = register_judge_node(
@@ -3419,6 +3429,7 @@ def test_problem_solve_status_uses_live_participant_results_during_scoreboard_fr
         item for item in live_problems.json()["data"] if item["problem_id"] == problem_id
     )
     assert problem_payload["solve_status"] == "accepted"
+    assert problem_payload["has_attempted"] is True
 
     live_scoreboard = client.get(
         f"/api/operator/contests/{contest_id}/divisions/{division_id}/scoreboard/internal",

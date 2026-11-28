@@ -1,10 +1,10 @@
 from pydantic import model_serializer
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, StringConstraints
 from app.problem_languages import ProblemStatements
 from app.judge_languages import ProgrammingLanguages
 from app.presentation_alerts import AlertMinutes, default_alert_minutes
@@ -132,11 +132,18 @@ class ParticipantTeam(BaseModel):
     created_at: datetime = Field(default_factory=now_utc)
 
 
+ContestOverviewFormat = Literal["text", "markdown", "html"]
+ContestAffiliationName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)]
+
+
 class Contest(BaseModel):
     contest_id: str = Field(default_factory=new_id)
     title: str
     organization_name: str
+    organizer_name: str = ""
+    sponsor_name: str = ""
     overview: str
+    overview_format: ContestOverviewFormat = "markdown"
     status: ContestStatus
     visibility: ContestVisibility = ContestVisibility.PUBLIC
     visibility_after_end: ContestVisibility = ContestVisibility.PUBLIC

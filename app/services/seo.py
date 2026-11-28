@@ -273,6 +273,8 @@ OPERATOR_PAGES = {
 }
 
 CONTEST_PAGES = {
+    "intro": "대회 개요",
+    "me": "대회 내정보",
     "submissions": "채점현황",
     "scoreboard": "스코어보드",
     "board": "대회 게시판",

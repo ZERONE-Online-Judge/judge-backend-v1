@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from pydantic import BaseModel, EmailStr, Field, StrictBool, ConfigDict, field_validator, model_validator
 
-from app.models import ContestStatus, ContestVisibility, JudgeNode, now_utc
+from app.models import ContestAffiliationName, ContestStatus, ContestVisibility, JudgeNode, now_utc
 from app.presentation_alerts import AlertMinutes, default_alert_minutes
 from app.settings import settings
 from app.services.authz import require_service_master
@@ -103,7 +103,10 @@ class ContestCreateRequest(BaseModel):
     freeze_submission_count_visible: bool = True
     title: str | None = None
     organization_name: str
+    organizer_name: ContestAffiliationName = ""
+    sponsor_name: ContestAffiliationName = ""
     overview: str | None = None
+    overview_format: Literal["text"] = "text"
     visibility: ContestVisibility = ContestVisibility.PUBLIC
     visibility_after_end: ContestVisibility = ContestVisibility.PUBLIC
     status: ContestStatus = ContestStatus.DRAFT
@@ -225,6 +228,9 @@ async def create_contest(payload: ContestCreateRequest, request: Request):
         payload.freeze_at,
         payload.status,
         scoring_mode=payload.scoring_mode,
+        overview_format=payload.overview_format,
+        organizer_name=payload.organizer_name,
+        sponsor_name=payload.sponsor_name,
         freeze_submission_count_visible=payload.freeze_submission_count_visible,
         visibility=payload.visibility,
         visibility_after_end=payload.visibility_after_end,

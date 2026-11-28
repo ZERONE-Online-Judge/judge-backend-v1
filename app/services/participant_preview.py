@@ -178,6 +178,8 @@ def preview_solve_statuses(participant: dict) -> dict[str, str]:
             statuses[problem_id] = "accepted"
         elif status not in {"waiting", "preparing", "judging"}:
             statuses[problem_id] = "wrong"
+        else:
+            statuses.setdefault(problem_id, "unsolved")
     return statuses
 
 

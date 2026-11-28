@@ -13,7 +13,7 @@ from pydantic import BaseModel, EmailStr, Field, field_validator, model_validato
 from app.problem_languages import ProblemStatements, StatementTranslation, validate_statement_fields
 from app.presentation_alerts import AlertMinutes, default_alert_minutes
 
-from app.models import ContestResourceAccess, ContestStatus, ContestVisibility, ProblemAsset, ScoreboardFreezeMode, ScoreboardReleaseMode, SubmissionStatus, TeamMemberRole, now_utc
+from app.models import ContestAffiliationName, ContestResourceAccess, ContestStatus, ContestVisibility, ProblemAsset, ScoreboardFreezeMode, ScoreboardReleaseMode, SubmissionStatus, TeamMemberRole, now_utc
 from app.services.authz import has_contest_permission, is_contest_master, require_contest_staff, require_staff
 from app.services.access_logging import write_access_log
 from app.services.automatic_notices import time_update_notice_body
@@ -153,7 +153,10 @@ class ContestSettingsUpdateRequest(BaseModel):
     scoring_mode: Literal["icpc", "ioi"] | None = None
     title: str | None = None
     organization_name: str | None = None
+    organizer_name: ContestAffiliationName = ""
+    sponsor_name: ContestAffiliationName = ""
     overview: str | None = None
+    overview_format: Literal["text"] = "text"
     visibility: ContestVisibility | None = None
     visibility_after_end: ContestVisibility | None = None
     status: ContestStatus | None = None
@@ -446,7 +449,10 @@ def _settings_update_changes_operation(contest, updates: dict) -> bool:
     operation_locked_fields = {
         "title",
         "organization_name",
+        "organizer_name",
+        "sponsor_name",
         "overview",
+        "overview_format",
         "status",
     }
     for key in operation_locked_fields:
@@ -671,6 +677,10 @@ async def update_contest_settings(contest_id: str, payload: ContestSettingsUpdat
     if not contest:
         raise not_found()
     updates = payload.model_dump(exclude_unset=True)
+    if payload.overview is not None:
+        updates["overview_format"] = "text"
+    else:
+        updates.pop("overview_format", None)
     for field in updates:
         permission = (
             "contest.scoreboard.manage" if field == "scoreboard_freeze_mode"

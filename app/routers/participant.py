@@ -50,7 +50,7 @@ def _sort_problems(items: list):
     return sorted(items, key=problem_code_sort_key)
 
 
-def _problem_solve_statuses(contest_id: str, participant: dict | None) -> dict[str, str]:
+def _problem_solve_statuses(contest_id: str, participant: dict | None) -> dict[str, str | dict]:
     if not participant:
         return {}
     if participant.get("is_preview"):
@@ -60,11 +60,12 @@ def _problem_solve_statuses(contest_id: str, participant: dict | None) -> dict[s
     else:
         statuses = store.participant_solve_statuses(contest_id, participant["team"].participant_team_id)
         points = store.participant_ioi_scores(contest_id, participant["team"].participant_team_id)
-    return {pid: {**value, "solve_status": "accepted" if value["score"] == 100 else "partial" if value["score"] else statuses.get(pid, "unsolved")}
+    return {pid: {**value, "has_attempted": pid in statuses,
+                  "solve_status": "accepted" if value["score"] == 100 else "partial" if value["score"] else statuses.get(pid, "unsolved")}
         for pid, value in points.items()} if points else statuses
 
 
-def _problem_payload(problem, solve_statuses: dict[str, str], include_editorial: bool = False) -> dict:
+def _problem_payload(problem, solve_statuses: dict[str, str | dict], include_editorial: bool = False) -> dict:
     item = problem.model_dump(mode="json")
     if not include_editorial:
         item["editorial"] = ""
@@ -74,6 +75,7 @@ def _problem_payload(problem, solve_statuses: dict[str, str], include_editorial:
         item.update(state)
     else:
         item["solve_status"] = state
+        item["has_attempted"] = problem.problem_id in solve_statuses
     return item
 
 

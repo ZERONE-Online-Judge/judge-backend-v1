@@ -453,8 +453,11 @@ def test_preview_accumulation_is_owner_scoped_and_never_affects_official_scores(
         finish(job, statuses)
     own = _problem_solve_statuses(c.cid, participant)[c.pid]
     assert own["score"] == 100 and own["solve_status"] == "accepted"
+    assert own["has_attempted"] is True
     other = {**participant, "member": SimpleNamespace(email="different@example.com", name="Other")}
-    assert _problem_solve_statuses(c.cid, other)[c.pid]["score"] == 0
+    other_score = _problem_solve_statuses(c.cid, other)[c.pid]
+    assert other_score["score"] == 0
+    assert other_score["has_attempted"] is False
     assert all(row["total_score"] == 0 for row in board(c)["rows"])
 
 

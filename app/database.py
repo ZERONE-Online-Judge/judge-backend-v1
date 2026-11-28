@@ -126,6 +126,11 @@ def create_schema() -> None:
         with engine.begin() as connection:
             inspector = inspect(connection)
             contest_columns = {column["name"] for column in inspector.get_columns("contests")}
+            if "overview_format" not in contest_columns:
+                connection.execute(text("ALTER TABLE contests ADD COLUMN overview_format VARCHAR(16) NOT NULL DEFAULT 'markdown'"))
+            for field in ("organizer_name", "sponsor_name"):
+                if field not in contest_columns:
+                    connection.execute(text(f"ALTER TABLE contests ADD COLUMN {field} VARCHAR(255) NOT NULL DEFAULT ''"))
             for field in ("show_staff_credits_before_end", "show_staff_credits_after_end"):
                 if field not in contest_columns:
                     connection.execute(text(f"ALTER TABLE contests ADD COLUMN {field} BOOLEAN NOT NULL DEFAULT true"))
