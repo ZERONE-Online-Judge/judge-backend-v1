@@ -208,7 +208,7 @@ def test_sso_return_serves_private_spa_html_without_return_parameters(html_clien
     assert response.headers["cache-control"] == "no-store"
     metadata = script_data(response.text, "zoj-seo-data")
     assert metadata["path"] == "/sso/return"
-    assert metadata["title"] == "통합 로그인 확인 | ZOJ"
+    assert metadata["title"] == "ZOJ Contest | 통합 로그인 확인"
     assert metadata["structured_data"] == []
     assert Document(response.text).select("link", rel="canonical") == [
         {"href": "https://zoj.kr/sso/return", "rel": "canonical"}
@@ -232,7 +232,7 @@ def test_presentation_login_serves_a_private_spa_document_without_resource_looku
     assert "location" not in response.headers
     metadata = script_data(response.text, "zoj-seo-data")
     assert metadata["path"] == "/presentation/login"
-    assert metadata["title"] == "프레젠테이션 연결 | ZOJ"
+    assert metadata["title"] == "ZOJ Contest | 프레젠테이션 연결"
     assert metadata["structured_data"] == []
     assert "private-contest" not in response.text and "private-division" not in response.text
     assert Document(response.text).select("script", src="/assets/index-hash.js")

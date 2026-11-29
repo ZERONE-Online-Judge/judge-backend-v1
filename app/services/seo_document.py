@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from app.settings import settings
-from app.services.seo import public_origin
+from app.services.seo import CONTEST_SITE_TITLE, public_origin
 
 
 class _HeadWithoutMetadata(HTMLParser):
@@ -87,7 +87,7 @@ def _head(metadata: dict) -> str:
         f'<link rel="canonical" href="{escape(canonical, quote=True)}" />' if canonical else "",
         _meta("og:locale", "ko_KR", property=True),
         _meta("og:type", "website", property=True),
-        _meta("og:site_name", "ZOJ", property=True),
+        _meta("og:site_name", CONTEST_SITE_TITLE, property=True),
         _meta("og:title", metadata["title"], property=True),
         _meta("og:description", metadata["description"], property=True),
         _meta("og:url", canonical, property=True) if canonical else "",

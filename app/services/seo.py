@@ -15,11 +15,12 @@ from app.services.store import store
 from app.settings import settings
 
 
+CONTEST_SITE_TITLE = "ZOJ Contest"
 INDEX_ROBOTS = "index, follow, max-image-preview:large"
 NOINDEX_ROBOTS = "noindex, nofollow"
 CORE_PAGES = {
     "/": {
-        "title": "홈 | ZOJ",
+        "title": "",
         "heading": "ZOJ · Zerone Online Judge",
         "description": "ZOJ는 프로그래밍 대회의 문제, 참가자, 코드 제출, 자동 채점과 스코어보드를 관리하는 플랫폼입니다.",
         "paragraphs": [
@@ -28,7 +29,7 @@ CORE_PAGES = {
         ],
     },
     "/about": {
-        "title": "ZOJ 소개 | ZOJ",
+        "title": "ZOJ 소개",
         "heading": "ZOJ 소개",
         "description": "ZOJ의 문제·테스트 검증, 참가자 관리, 자동 채점, 스코어보드와 결과 공개 기능을 소개합니다.",
         "paragraphs": [
@@ -37,7 +38,7 @@ CORE_PAGES = {
         ],
     },
     "/editor": {
-        "title": "Editor 소개 | ZOJ",
+        "title": "Editor 소개",
         "heading": "ZOJ Editor 소개",
         "description": "ZOJ Editor는 지문·테스트·풀이와 검수 기록을 관리하는 문제 제작 도구입니다. ZOJ 채점기 검증, 대회 문제 등록과 패키지 내보내기를 지원합니다.",
         "paragraphs": [
@@ -47,34 +48,34 @@ CORE_PAGES = {
         ],
     },
     "/contests": {
-        "title": "대회 목록 | ZOJ",
+        "title": "대회 목록",
         "heading": "프로그래밍 대회 목록",
         "description": "ZOJ에서 열리는 프로그래밍 대회를 찾아보세요. 대회 소개와 주최, 진행 일정, 참가 현황 및 종료된 대회의 공개 자료를 확인할 수 있습니다.",
         "paragraphs": ["대회별 소개와 주최, 시작·종료 일정 및 참가 현황을 확인하세요. 종료된 대회의 자료는 대회 운영진이 설정한 공개 범위에 따라 제공됩니다."],
     },
     "/notices": {
-        "title": "공지사항 | ZOJ",
+        "title": "공지사항",
         "heading": "ZOJ 공지사항",
         "description": "ZOJ의 서비스 업데이트, 점검과 긴급 공지사항을 확인합니다.",
         "paragraphs": ["서비스 업데이트, 점검과 긴급 공지사항을 확인합니다."],
     },
     "/judge-status": {
-        "title": "채점 안내 | ZOJ",
+        "title": "채점 안내",
         "heading": "채점 서버 상태",
         "description": "ZOJ 채점 서버의 연결 상태를 확인하세요. 서버 연결 정보가 주기적으로 갱신되며, 코드 제출부터 결과 확인까지의 채점 과정도 안내합니다.",
         "paragraphs": ["채점 서버의 연결 상태를 주기적으로 확인합니다. 내 코드의 진행 상황과 결과는 대회 채점현황에서 확인할 수 있습니다."],
     },
     "/support": {
-        "title": "지원 안내 | ZOJ",
+        "title": "대회 참가 안내",
         "heading": "ZOJ 지원 안내",
         "description": "ZOJ 이용안내, 대회 참가 규정, 로그인과 코드 제출에 관한 도움말을 확인하세요. 개인정보 처리 안내와 서비스 문의도 지원 안내에서 찾을 수 있습니다.",
         "paragraphs": [
-            "등록된 이메일로 로그인하고 내 대회에서 참가할 대회를 선택할 수 있습니다.",
+            "대회에 등록한 이메일로 로그인하면 내 대회에서 참가할 대회를 확인할 수 있습니다.",
             "문제 열람, 코드 제출, 채점 결과와 스코어보드 확인 방법, 대회 규정과 개인정보 처리 안내를 제공합니다. 서비스 문의도 이곳에서 접수할 수 있습니다.",
         ],
     },
     "/support/rules": {
-        "title": "대회 참가 규정 | ZOJ",
+        "title": "대회 규칙",
         "heading": "대회 참가 규정",
         "description": "ZOJ 대회 참가 유형과 접근 범위, 채점 결과와 스코어보드, 프리즈 및 종료 후 자료 공개에 관한 서비스 기준을 확인하세요.",
         "paragraphs": [
@@ -83,7 +84,7 @@ CORE_PAGES = {
         ],
     },
     "/support/help": {
-        "title": "자주 묻는 질문 | ZOJ",
+        "title": "대회 도움말",
         "heading": "ZOJ 도움말",
         "description": "로그인, 대회 접근, 코드 제출과 채점 결과, 스코어보드 프리즈 및 세션 만료에 관한 자주 묻는 질문과 답변을 확인하세요.",
         "paragraphs": [
@@ -92,7 +93,7 @@ CORE_PAGES = {
         ],
     },
     "/support/privacy": {
-        "title": "개인정보처리방침 | ZOJ",
+        "title": "개인정보처리방침",
         "heading": "ZOJ 개인정보처리방침",
         "description": "Zerone Online Judge의 개인정보 처리 기준을 안내합니다. 수집 항목, 이용 목적, 보관과 파기 기준 및 개인정보 관련 문의 방법을 확인하세요.",
         "paragraphs": [
@@ -101,7 +102,7 @@ CORE_PAGES = {
         ],
     },
     "/support/contact": {
-        "title": "서비스 문의 | ZOJ",
+        "title": "대회 문의",
         "heading": "ZOJ 서비스 문의",
         "description": "ZOJ 이용 중 궁금한 점과 불편한 점을 남겨 주세요. 서비스 문의 양식으로 접수하면 입력한 이메일 주소로 답변을 받을 수 있습니다.",
         "paragraphs": ["이용 중 불편했던 점이나 궁금한 점을 이름, 이메일, 문의 제목과 내용으로 남겨 주세요. 답변은 입력한 이메일 주소로 보내드립니다."],
@@ -213,6 +214,7 @@ def _page(path: str, title: str, heading: str, description: str, paragraphs: lis
           breadcrumbs: list[tuple[str, str]] | None = None) -> dict:
     origin = public_origin()
     canonical = origin + path
+    title = f"{CONTEST_SITE_TITLE} | {title}" if title else CONTEST_SITE_TITLE
     structured_data = []
     if indexable:
         structured_data.append({
@@ -232,7 +234,7 @@ def _page(path: str, title: str, heading: str, description: str, paragraphs: lis
 
 
 def _not_found(path: str) -> dict:
-    return _page(path, "페이지를 찾을 수 없습니다 | ZOJ", "페이지를 찾을 수 없습니다",
+    return _page(path, "페이지를 찾을 수 없습니다", "페이지를 찾을 수 없습니다",
                  "요청한 페이지가 없거나 공개되지 않았습니다.",
                  ["주소를 확인하거나 대회 목록과 공지사항에서 공개된 내용을 찾아보세요."],
                  indexable=False, status_code=404)
@@ -275,7 +277,7 @@ OPERATOR_PAGES = {
 
 CONTEST_PAGES = {
     "intro": "대회 개요",
-    "me": "대회 내정보",
+    "me": "내 정보",
     "submissions": "채점현황",
     "scoreboard": "스코어보드",
     "board": "대회 게시판",
@@ -357,7 +359,7 @@ def build_page_metadata(requested_path: str) -> dict:
         if organizer:
             paragraphs.append(f"주최: {organizer}")
         paragraphs.append(f"대회 일정: {_format_time(contest.start_at)} ~ {_format_time(contest.end_at)} (한국 표준시)")
-        return _page(path, title + " | ZOJ", title, description, paragraphs,
+        return _page(path, title, title, description, paragraphs,
                      breadcrumbs=[("/contests", "대회 목록"), (path, title)])
 
     notice_match = re.fullmatch(r"/notices/([^/]+)", path)
@@ -368,7 +370,7 @@ def build_page_metadata(requested_path: str) -> dict:
         title = plain_text(notice.title, 120) or "공지사항"
         summary = plain_text(notice.summary, 160)
         body = plain_text(notice.body, 12000)
-        metadata = _page(path, title + " | ZOJ", title,
+        metadata = _page(path, title, title,
                          summary or plain_text(notice.body, 160) or "ZOJ 서비스 공지사항입니다.",
                          [text for text in [summary, body] if text],
                          breadcrumbs=[("/notices", "공지사항"), (path, title)])
@@ -377,7 +379,7 @@ def build_page_metadata(requested_path: str) -> dict:
 
     private_title = _private_page_title(path)
     if private_title:
-        return _page(path, private_title + " | ZOJ", private_title,
+        return _page(path, private_title, private_title,
                      "로그인과 접근 권한이 필요한 ZOJ 페이지입니다.",
                      ["로그인 후 계정에 허용된 대회와 관리 기능을 이용할 수 있습니다."],
                      indexable=False)

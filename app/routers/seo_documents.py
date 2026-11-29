@@ -2,7 +2,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from urllib.parse import urlsplit
 
-from app.services.seo import build_page_metadata
+from app.services.seo import CONTEST_SITE_TITLE, build_page_metadata
 from app.services.seo_document import frontend_template, render_document
 
 
@@ -27,7 +27,7 @@ def public_document(request: Request):
     except (OSError, ValueError):
         return HTMLResponse(
             '<!doctype html><html lang="ko"><head><meta name="robots" content="noindex">'
-            '<title>ZOJ · 잠시 후 다시 접속해 주세요</title></head><body>'
+            f'<title>{CONTEST_SITE_TITLE} | 잠시 후 다시 접속해 주세요</title></head><body>'
             '<h1>화면을 준비하고 있습니다.</h1><p>잠시 후 다시 접속해 주세요.</p></body></html>',
             status_code=503,
             headers={"Retry-After": "60", "Cache-Control": "no-store", "X-Robots-Tag": "noindex"},
