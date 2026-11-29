@@ -1,8 +1,11 @@
+import hmac
+
 from fastapi import Request
 
 from app.models import ContestStatus, StaffAccount
 from app.services.errors import authentication_required, not_found, permission_denied, scope_denied
 from app.services.store import store
+from app.settings import settings
 
 
 def bearer_token(request: Request) -> str | None:
@@ -24,6 +27,21 @@ def require_staff(request: Request, *, read_only: bool = False) -> StaffAccount:
 
 
 def require_service_master(request: Request) -> StaffAccount:
+    central_session = request.headers.get("x-core-admin-session")
+    if central_session is not None:
+        from app.services import sso_client
+
+        key = settings.core_admin_token.get_secret_value() if settings.core_admin_token else ""
+        token = bearer_token(request) or ""
+        if len(key) < 32 or not hmac.compare_digest(token.encode(), key.encode()) or not sso_client.enabled():
+            raise authentication_required("Core admin credentials are required.")
+        identity = sso_client.inspect_cookie(central_session)
+        if not identity.is_service_master:
+            raise permission_denied("Service master permission is required.")
+        account = StaffAccount(staff_account_id=identity.account_id, email=identity.email,
+                               display_name=identity.display_name, is_service_master=True)
+        request.state.core_admin_actor = account
+        return account
     account = require_staff(request)
     if not account.is_service_master:
         raise permission_denied("Service master permission is required.")

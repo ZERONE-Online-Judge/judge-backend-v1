@@ -412,6 +412,7 @@ async def operational_audit_middleware(request: Request, call_next):
             pass
 
     response = await call_next(request)
+    account = getattr(request.state, "core_admin_actor", None) or account
     if response.status_code < 400 and getattr(request.state, "operator_access", None):
         from app.services.access_logging import record_operator_access
         contest_id, operator_account = request.state.operator_access
