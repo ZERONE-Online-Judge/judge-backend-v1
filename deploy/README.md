@@ -110,6 +110,25 @@ of `RESEND_API_KEY` and `MAIL_DELIVERY_PROVIDER=resend`.
 Before rolling back to direct delivery, let shared receipts reconcile.
 Leave accepted deliveries in their existing state to prevent duplicate sends.
 
+### Core Judge relay
+
+Apply migration `0075_core_judge_dispatch` before enabling the relay. The
+`CORE_JUDGE_API_URL` ends in `/api`, and `CORE_JUDGE_TOKEN` matches Core's
+Contest client key. Generate a separate random `CORE_JUDGE_WORKER_SECRET`
+for the private Contest dispatcher. Start one relay instance alongside the
+Contest API with the `core-judge` profile.
+
+```bash
+docker compose -f deploy/compose.backend.yaml --profile core-judge up -d core-judge-worker
+```
+
+When these settings are enabled, legacy judge nodes stop claiming new
+Contest submissions while continuing to report in-flight results. The relay
+records a local dispatch, copies immutable judge data to Core, and applies
+outcomes using the existing Contest score and staged rejudge logic. During
+rollback, allow the relay and old in-flight work to drain before unsetting
+all three Core parameters and restoring the legacy agent configuration.
+
 ## 4. Blue-Green API Deploy
 
 Nginx proxies `/api` to `api_backend`, which is defined by `deploy/nginx/api-upstream.conf`.

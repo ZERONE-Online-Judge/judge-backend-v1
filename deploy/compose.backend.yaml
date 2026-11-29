@@ -221,6 +221,22 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  core-judge-worker:
+    profiles: ["core-judge"]
+    logging: *app-logging
+    build:
+      context: ..
+    command: ["python", "-m", "app.workers.core_judge"]
+    env_file:
+      - ./env/backend.env
+    environment: *database-pool
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
   playground-control:
     environment:
       PLAYGROUND_CONCURRENCY: "2"

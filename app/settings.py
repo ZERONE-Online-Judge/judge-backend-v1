@@ -1,4 +1,6 @@
-from pydantic import Field, SecretStr
+from urllib.parse import urlsplit
+
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -9,6 +11,32 @@ class Settings(BaseSettings):
     sso_api_url: str = ""
     sso_client_secret: SecretStr | None = None
     core_admin_token: SecretStr | None = None
+    core_judge_api_url: str = ""
+    core_judge_token: SecretStr | None = None
+    core_judge_worker_secret: SecretStr | None = None
+    core_judge_window: int = Field(default=24, ge=1, le=128)
+    core_judge_poll_seconds: float = Field(default=2, ge=0.5, le=15)
+
+    @property
+    def core_judge_enabled(self):
+        return bool(self.core_judge_api_url and self.core_judge_token and self.core_judge_worker_secret)
+
+    @model_validator(mode="after")
+    def check_core_judge(self):
+        if not (self.core_judge_api_url or self.core_judge_token or self.core_judge_worker_secret):
+            return self
+        if not self.core_judge_enabled:
+            raise ValueError("Configure CORE_JUDGE_API_URL, CORE_JUDGE_TOKEN and CORE_JUDGE_WORKER_SECRET together")
+        target = urlsplit(self.core_judge_api_url)
+        if (target.scheme not in {"http", "https"} or not target.hostname or target.username or target.password
+                or target.query or target.fragment or target.path.rstrip("/") != "/api"
+                or (self.app_env == "production" and target.scheme != "https")):
+            raise ValueError("Use a fixed Core Judge URL ending in /api and HTTPS in production")
+        credentials = {self.core_judge_token.get_secret_value(), self.core_judge_worker_secret.get_secret_value()}
+        if len(credentials) != 2 or any(len(secret) < 32 for secret in credentials):
+            raise ValueError("Use distinct Core Judge credentials of at least 32 characters")
+        return self
+
     editor_bridge_secret: SecretStr | None = None
     editor_api_url: str = ""
     editor_ca_file: str | None = None

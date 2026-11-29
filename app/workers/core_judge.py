@@ -1,0 +1,286 @@
+"""Persist Contest handoffs without forwarding product-owned storage URLs."""
+
+import hashlib
+import logging
+import tempfile
+import time
+from collections import OrderedDict
+from copy import deepcopy
+from pathlib import Path
+from threading import Event, Thread
+from urllib.parse import unquote, urlsplit
+
+import httpx
+from sqlalchemy import select
+
+from app.language_limits import agent_problem
+from app.models import JUDGE_FINAL_STATUSES, JudgeJobStatus, SubmissionStatus, now_utc
+from app.orm_models import CoreJudgeDispatchRow, JudgeJobRow
+from app.services import editor_judging, rejudging, verification_execution
+from app.services.errors import TestcaseResultsInvalid
+from app.services.storage import object_storage
+from app.services.store import store
+from app.settings import settings
+
+
+LOGGER = logging.getLogger(__name__)
+NODE = "core-contest-dispatcher"
+CAPABILITIES = ["judge-zoj-runtime-v1", "judge-icpc-languages-v1", editor_judging.FULL_VERIFICATION,
+                editor_judging.SUBTASKS, verification_execution.CAPABILITY]
+CHUNK_BYTES = 1024 * 1024
+SYSTEM_ERROR = {"final_status": "system_error", "judge_message": "공용 채점 실행을 완료하지 못했습니다."}
+
+
+class DispatchRejected(ValueError):
+    """The assignment cannot be judged with the original immutable input."""
+
+
+class JudgeClient:
+    def __init__(self, http):
+        self.http = http
+        self.base = settings.core_judge_api_url.rstrip("/")
+        self.headers = {"Authorization": f"Bearer {settings.core_judge_token.get_secret_value()}"}
+        self.bundle_hashes = OrderedDict()
+
+    def request(self, method, path, payload=None, *, raw=False, content=None, length=None):
+        if path == "/health":
+            return self.http.get(self.base + path).is_success
+        reply = self.http.request(
+            method, self.base + "/judge/v1/contest" + path,
+            json=payload, content=content,
+            headers=self.headers if length is None else {**self.headers, "Content-Length": str(length)},
+            timeout=httpx.Timeout(120 if content is not None or raw else 12, connect=4),
+        )
+        if reply.status_code == 404 and method in {"GET", "DELETE", "HEAD"}:
+            return None
+        if not reply.is_success:
+            try:
+                code = reply.json().get("error", {}).get("code")
+            except (ValueError, AttributeError):
+                code = None
+            if reply.status_code in {400, 409, 413, 422} and code != "artifact_missing":
+                raise DispatchRejected("Core Judge rejected the immutable assignment")
+            raise httpx.HTTPStatusError("Core Judge is temporarily unavailable", request=reply.request, response=reply)
+        if method == "HEAD":
+            return True
+        body = reply.json()
+        return body if raw else body["data"]
+
+    def upload(self, key, expected_hash=None):
+        expected_hash = expected_hash or self.bundle_hashes.get(key)
+        if expected_hash and self.request("HEAD", "/artifacts/" + expected_hash):
+            return "artifact://" + expected_hash
+        digest = hashlib.sha256()
+        with object_storage.open_reader(key) as source, tempfile.SpooledTemporaryFile(max_size=CHUNK_BYTES) as copy:
+            while data := source.read(CHUNK_BYTES):
+                digest.update(data)
+                copy.write(data)
+            checksum = digest.hexdigest()
+            if expected_hash and checksum != expected_hash:
+                raise DispatchRejected("Contest judge input fingerprint changed")
+            length = copy.tell()
+            copy.seek(0)
+            self.request("PUT", "/artifacts/" + checksum, content=iter(lambda: copy.read(CHUNK_BYTES), b""), length=length)
+        self.bundle_hashes[key] = checksum
+        self.bundle_hashes.move_to_end(key)
+        if len(self.bundle_hashes) > 256:
+            self.bundle_hashes.popitem(last=False)
+        return "artifact://" + checksum
+
+
+def register(secret):
+    try:
+        store.provision_node(NODE, secret, settings.core_judge_window)
+    except ValueError:
+        pass
+    return store.register_node(NODE, secret, settings.core_judge_window, "core-bridge", CAPABILITIES, "core-v1").judge_node_id
+
+
+def persist_claims(node_id, secret, slots):
+    for claimed in store.claim_jobs(node_id, secret, slots) or []:
+        job_id = claimed["judge_job_id"]
+        lease = claimed["lease_token"]
+        assignment = {key: value for key, value in claimed.items() if key not in {"judge_job_id", "lease_token"}}
+        if isinstance(assignment.get("problem"), dict):
+            assignment["problem"] = agent_problem(assignment["problem"])
+        dispatch_id = hashlib.sha256(f"{job_id}:{lease}".encode()).hexdigest()
+        with store._session() as db:
+            live = db.scalar(select(JudgeJobRow).where(JudgeJobRow.judge_job_id == job_id).with_for_update())
+            if not active(live, node_id, lease):
+                continue
+            bulk = assignment.get("submission", {}).get("submission_kind") != "participant" or bool(rejudging.item_for_job(db, job_id))
+            db.add(CoreJudgeDispatchRow(job_id=job_id, dispatch_id=dispatch_id, lease_token=lease,
+                                        assignment=assignment, queue="bulk" if bulk else "normal"))
+            db.commit()
+
+
+def pending():
+    with store._session() as db:
+        rows = db.execute(select(CoreJudgeDispatchRow.job_id, CoreJudgeDispatchRow.dispatch_id, CoreJudgeDispatchRow.lease_token,
+                                 CoreJudgeDispatchRow.queue).order_by(CoreJudgeDispatchRow.created_at)).all()
+        return list(rows)
+
+
+def forget(dispatch_id):
+    with store._session() as db:
+        row = db.get(CoreJudgeDispatchRow, dispatch_id)
+        if row:
+            db.delete(row)
+            db.commit()
+
+
+def active(row, node_id, lease):
+    return row is not None and (row.status, row.assigned_node_id, row.lease_token) == (JudgeJobStatus.RUNNING.value, node_id, lease)
+
+
+def owns(job_id, node_id, lease):
+    with store._session() as db:
+        return active(db.get(JudgeJobRow, job_id), node_id, lease)
+
+
+def renew_all(secret, stop):
+    interval = min(20, max(1, settings.judge_lease_timeout_seconds // 4))
+    while not stop.is_set():
+        try:
+            for job_id, _, lease, _ in pending():
+                try:
+                    store.renew_judge_lease(job_id, secret, lease)
+                except ValueError:
+                    # Expired, cancelled or reclaimed. The relay will retire it.
+                    continue
+        except Exception:
+            LOGGER.exception("Could not renew Contest handoffs")
+        stop.wait(interval)
+
+
+def bundle_key(url):
+    target = urlsplit(url or "")
+    if target.scheme == "file" and not target.netloc and object_storage.backend != "minio":
+        try:
+            key = str(Path(unquote(target.path)).relative_to(Path(settings.local_object_storage_root)))
+        except ValueError:
+            return None
+    elif target.scheme in {"http", "https"} and target.netloc == urlsplit(settings.public_base_url).netloc:
+        prefix = f"/minio/{settings.object_storage_bucket}/"
+        path = unquote(target.path)
+        if not path.startswith(prefix):
+            return None
+        key = path.removeprefix(prefix)
+    else:
+        return None
+    object_storage.validate_key(key)
+    return key if key.startswith("contests/") and "/judge-bundles/" in key else None
+
+
+def materialize(assignment, client):
+    job = deepcopy(assignment)
+    key = bundle_key(job.pop("bundle_url", None))
+    cases = job.get("testcases", [])
+    bundled = bool(key and any(not isinstance(case.get("input_text"), str) or not isinstance(case.get("output_text"), str) for case in cases))
+    if bundled:
+        job["bundle_url"] = client.upload(key)
+    for case in cases:
+        for name in ("input", "output"):
+            case.pop(name + "_url", None)
+            if not bundled and not isinstance(case.get(name + "_text"), str):
+                case[name + "_url"] = client.upload(case[name + "_storage_key"], case.get(name + "_sha256"))
+    for asset in job.get("package_files", []):
+        asset.pop("url", None)
+        if not bundled and "inline_bytes_b64" not in asset:
+            asset["url"] = client.upload(asset["storage_key"], asset.get("sha256"))
+    return job
+
+
+def apply_result(job_id, secret, lease, evidence):
+    final = SubmissionStatus(evidence["final_status"])
+    if final not in JUDGE_FINAL_STATUSES:
+        raise DispatchRejected("Invalid final judge status")
+    return store.report_judge_result(job_id, secret, lease, final, evidence.get("compile_message"),
+                                     evidence.get("judge_message"), evidence.get("failed_testcase_order"),
+                                     evidence.get("runtime_ms"), evidence.get("memory_kb"),
+                                     testcase_results=evidence.get("testcase_results"))
+
+
+def reconcile(node_id, secret, entry, client):
+    job_id, dispatch_id, lease, queue = entry
+    path = "/jobs/" + dispatch_id
+    if not owns(job_id, node_id, lease):
+        client.request("DELETE", path)
+        forget(dispatch_id)
+        return
+    with store._session() as db:
+        row = db.get(CoreJudgeDispatchRow, dispatch_id)
+        if not row:
+            return
+        original = row.assignment
+    try:
+        result = client.request("GET", path)
+        if result is None:
+            assignment = materialize(original, client)
+            capabilities = []
+            if assignment.get("submission", {}).get("language") in {"python311", "python313", "pypy3", "kotlin"}:
+                capabilities.append("judge-zoj-runtime-v1")
+            if assignment.get("scoring_mode") == "ioi":
+                capabilities.append(editor_judging.SUBTASKS)
+            elif assignment.get("collect_all_results"):
+                capabilities.append(verification_execution.CAPABILITY)
+            if not owns(job_id, node_id, lease):
+                forget(dispatch_id)
+                return
+            result = client.request("POST", "/jobs", {"id": dispatch_id, "assignment": assignment,
+                                    "required_capabilities": capabilities, "queue": queue})
+        status = result["status"]
+        if status in {"completed", "failed", "cancelled"}:
+            evidence = result.get("result")
+            if evidence is None and result.get("result_available"):
+                evidence = (client.request("GET", path + "/result", raw=True) or {}).get("result")
+            if status == "completed" and not evidence:
+                raise ValueError("Core Judge result is missing")
+            apply_result(job_id, secret, lease, evidence or SYSTEM_ERROR)
+            forget(dispatch_id)
+        elif status in {"preparing", "judging"}:
+            records = result.get("testcase_results") if original.get("collect_all_results") or original.get("scoring_mode") == "ioi" else None
+            store.update_judge_progress(job_id, secret, lease, SubmissionStatus(status), result.get("progress_current"),
+                                        result.get("progress_total"), progress_phase=result.get("progress_phase"),
+                                        testcase_results=records or None)
+    except (DispatchRejected, TestcaseResultsInvalid):
+        LOGGER.warning("Core Judge could not validate Contest dispatch %s", job_id)
+        apply_result(job_id, secret, lease, SYSTEM_ERROR)
+        forget(dispatch_id)
+
+
+def main():
+    if not settings.core_judge_enabled:
+        raise RuntimeError("Configure the Core Judge endpoint, token and local dispatch credential")
+    secret = settings.core_judge_worker_secret.get_secret_value()
+    node_id = register(secret)
+    stop = Event()
+    keeper = Thread(target=renew_all, args=(secret, stop), daemon=True)
+    keeper.start()
+    try:
+        with httpx.Client(timeout=httpx.Timeout(12, connect=4), trust_env=False, follow_redirects=False) as http:
+            client = JudgeClient(http)
+            while True:
+                try:
+                    for entry in pending():
+                        try:
+                            reconcile(node_id, secret, entry, client)
+                        except (ValueError, KeyError, OSError) as error:
+                            LOGGER.warning("Core Judge dispatch %s will be retried (%s)", entry[0], type(error).__name__)
+                    free = max(0, settings.core_judge_window - len(pending()))
+                    store.update_node_heartbeat(node_id, secret, settings.core_judge_window, free,
+                                                settings.core_judge_window - free, "core-bridge")
+                    if free and client.request("GET", "/health"):
+                        persist_claims(node_id, secret, min(free, 4))
+                except httpx.HTTPError as error:
+                    LOGGER.warning("Core Judge connection will be retried (%s)", type(error).__name__)
+                except Exception:
+                    LOGGER.exception("Could not relay Contest judge work")
+                time.sleep(settings.core_judge_poll_seconds)
+    finally:
+        stop.set()
+        keeper.join(timeout=5)
+
+
+if __name__ == "__main__":
+    main()

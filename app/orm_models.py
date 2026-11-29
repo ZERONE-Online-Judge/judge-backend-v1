@@ -861,3 +861,14 @@ class EditorExecutionTaskRow(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, index=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class CoreJudgeDispatchRow(Base):
+    __tablename__ = "core_judge_dispatches"
+
+    dispatch_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_id: Mapped[str] = mapped_column(String(36), index=True)
+    lease_token: Mapped[str] = mapped_column(String(64))
+    assignment: Mapped[dict] = mapped_column(JSON)
+    queue: Mapped[str] = mapped_column(String(8))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, index=True)

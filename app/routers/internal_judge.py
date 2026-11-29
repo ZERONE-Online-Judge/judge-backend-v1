@@ -165,9 +165,15 @@ async def claim(node_id: str, payload: ClaimRequest, request: Request):
     started = asyncio.get_running_loop().time()
     while True:
         try:
-            jobs = await asyncio.to_thread(store.claim_jobs, node_id, payload.node_secret, payload.max_count)
+            if settings.core_judge_enabled:
+                valid = await asyncio.to_thread(store.verify_node_secret, node_id, payload.node_secret)
+                if valid is False:
+                    raise ValueError("Invalid node credential")
+                jobs = [] if valid else None
+            else:
+                jobs = await asyncio.to_thread(store.claim_jobs, node_id, payload.node_secret, payload.max_count)
             if jobs is not None:
-                # Existing contest/rejudge/AI work is always claimed first.
+                # Legacy Editor jobs can drain through the old endpoint.
                 remaining = min(payload.max_count, settings.judge_claim_max_batch_size) - len(jobs)
                 if remaining > 0:
                     from app.services import editor_execution
