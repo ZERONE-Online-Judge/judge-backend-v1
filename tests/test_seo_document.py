@@ -197,6 +197,25 @@ def test_access_controlled_app_routes_receive_generic_noindex_documents(html_cli
     assert "로그인" in metadata["description"]
 
 
+def test_sso_return_serves_private_spa_html_without_return_parameters(html_client):
+    response = request_page(
+        html_client,
+        "/sso/return?moveTo=%2Fcontests%2Fprivate-contest&contestId=private-contest",
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert response.headers["x-robots-tag"] == seo.NOINDEX_ROBOTS
+    assert response.headers["cache-control"] == "no-store"
+    metadata = script_data(response.text, "zoj-seo-data")
+    assert metadata["path"] == "/sso/return"
+    assert metadata["title"] == "통합 로그인 확인 | ZOJ"
+    assert metadata["structured_data"] == []
+    assert Document(response.text).select("link", rel="canonical") == [
+        {"href": "https://zoj.kr/sso/return", "rel": "canonical"}
+    ]
+    assert "private-contest" not in response.text
+
+
 @pytest.mark.parametrize("path", [
     "/presentation/login",
     "/presentation/login/?contestId=private-contest&divisionId=private-division",
