@@ -50,6 +50,8 @@ def browser(monkeypatch):
             return fail(401, "authentication_required")
         if path == "session":
             assert COOKIE.encode() in request.content
+            if state.get("requires_handle") and not identity["handle"]:
+                return fail(401, "authentication_required")
             state["linked"] = True
         if path == "logout":
             assert COOKIE.encode() in request.content
@@ -89,6 +91,8 @@ def test_sso_restores_canonical_identity_and_uses_local_staff_authorization(brow
     }
     assert session["refresh_token"] == ""
     assert session["operator_session"] is None
+    assert session["participant_contests"] == []
+    assert session["operator_contests"] == []
     auth = authorize(session["access_token"])
     assert client.get("/api/auth/staff/me", headers=auth).status_code == 401
     with SessionLocal() as db:
@@ -101,6 +105,24 @@ def test_sso_restores_canonical_identity_and_uses_local_staff_authorization(brow
     assert result["account"]["display_name"] == "갱신한 공통 이름"
     assert result["operator_session"]["access_token"] == session["access_token"]
     assert result["operator_session"]["staff"]["is_service_master"] is True
+
+
+def test_sso_handle_enrollment_precedes_contest_restore(browser):
+    client, identity, state = browser
+    identity["handle"] = None
+    state["requires_handle"] = True
+
+    pending = client.post("/api/auth/general/sso")
+    assert pending.status_code == 401
+    assert pending.json()["error"]["code"] == "authentication_required"
+    assert not state["linked"]
+
+    identity["handle"] = "new_participant"
+    session = restore(client)
+    assert session["account"]["handle"] == "new_participant"
+    assert session["participant_contests"] == []
+    assert session["operator_session"] is None
+    assert client.cookies.get(sso_client.COOKIE) == COOKIE
 
 
 def test_sso_refresh_reuses_a_projection_and_revokes_all_sibling_tabs(browser):
