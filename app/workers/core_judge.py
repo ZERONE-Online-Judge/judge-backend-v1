@@ -17,7 +17,7 @@ from sqlalchemy import select
 from app.language_limits import agent_problem
 from app.models import JUDGE_FINAL_STATUSES, JudgeJobStatus, SubmissionStatus, now_utc
 from app.orm_models import CoreJudgeDispatchRow, JudgeJobRow
-from app.services import editor_judging, rejudging, verification_execution
+from app.services import core_judge_status, editor_judging, rejudging, verification_execution
 from app.services.errors import TestcaseResultsInvalid
 from app.services.storage import object_storage
 from app.services.store import store
@@ -25,7 +25,7 @@ from app.settings import settings
 
 
 LOGGER = logging.getLogger(__name__)
-NODE = "core-contest-dispatcher"
+NODE = core_judge_status.RELAY_NODE_NAME
 CAPABILITIES = ["judge-zoj-runtime-v1", "judge-icpc-languages-v1", editor_judging.FULL_VERIFICATION,
                 editor_judging.SUBTASKS, verification_execution.CAPABILITY]
 CHUNK_BYTES = 1024 * 1024
@@ -268,7 +268,16 @@ def main():
     try:
         with httpx.Client(verify=verify, timeout=httpx.Timeout(12, connect=4), trust_env=False, follow_redirects=False) as http:
             client = JudgeClient(http)
+            next_status_poll = 0.0
             while True:
+                if settings.redis_url and time.monotonic() >= next_status_poll:
+                    next_status_poll = time.monotonic() + 5
+                    try:
+                        capabilities = client.request("GET", "/capabilities")
+                        core_judge_status.record_online_nodes(capabilities["online_nodes"])
+                    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+                        # Keep relaying jobs even when no fresh status can be cached.
+                        pass
                 try:
                     for entry in pending():
                         try:

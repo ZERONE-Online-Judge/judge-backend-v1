@@ -150,6 +150,9 @@ recurring deployments. The blue-green preflight counts the relay's Postgres
 pool, and the deployment refreshes its container after the API passes health
 checks.
 
+The relay caches Core's eligible Contest agent count in Redis for the public
+judge status. The relay itself is excluded from the physical node count.
+
 For a private CA, place the CA certificate at `deploy/env/core-judge-ca.crt`
 and set `CORE_JUDGE_CA_FILE=/certs/core-judge-ca.crt` in `deploy/env/backend.env`.
 Merge the following mount into the optional `deploy/env/compose.override.yaml`

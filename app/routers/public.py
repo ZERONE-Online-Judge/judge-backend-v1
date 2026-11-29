@@ -9,7 +9,8 @@ from app.settings import settings
 from app.services.authz import bearer_token
 from app.services.contest_credits import contest_staff_credits
 from app.services.contest_visibility import contest_payload_for_view, visible_private_contest_ids, contest_has_ended
-from app.services.errors import not_found
+from app.services import core_judge_status
+from app.services.errors import AppError, not_found
 from app.services.mail_templates import absolute_url, format_korean_datetime, render_branded_email
 from app.services.responses import ok, page
 from app.services.store import store
@@ -185,17 +186,20 @@ def create_contact_inquiry(payload: ContactInquiryCreateRequest, request: Reques
 @router.get("/public/judge-status")
 @request_database
 def judge_status(request: Request):
-    nodes = list(store.judge_nodes.values())
-    active_since = now_utc() - timedelta(seconds=max(5, settings.judge_node_active_window_seconds))
-    active_nodes = [node for node in nodes if node.schedulable and node.allow_zoj and node.last_heartbeat_at >= active_since]
     # Submission activity is private: even aggregate workload can reveal
     # competitors' submissions during a contest.
-    return ok(
-        request,
-        {
-            "active_node_count": len(active_nodes),
-        },
-    )
+    if settings.core_judge_enabled:
+        count = core_judge_status.read_online_nodes()
+        if count is None:
+            raise AppError(503, "judge_status_unavailable", "채점 서버 연결 상태를 확인하지 못했습니다.")
+    else:
+        active_since = now_utc() - timedelta(seconds=max(5, settings.judge_node_active_window_seconds))
+        count = sum(
+            node.node_name != core_judge_status.RELAY_NODE_NAME
+            and node.schedulable and node.allow_zoj and node.last_heartbeat_at >= active_since
+            for node in store.judge_nodes.values()
+        )
+    return ok(request, {"active_node_count": count})
 
 
 @router.get("/public/rules")
