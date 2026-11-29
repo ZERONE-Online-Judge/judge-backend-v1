@@ -212,7 +212,7 @@ def test_thousand_sessions_use_two_queries_and_detect_expiry_and_revocation():
 
 def test_monitor_shares_one_check_for_many_tabs_and_releases_subscriptions(monkeypatch):
     checks = []
-    monkeypatch.setattr(sessions, "active_session_watches", lambda watches: checks.append(watches) or set())
+    monkeypatch.setattr(sessions, "active_session_watches", lambda watches, _check_sso: checks.append(watches) or set())
     async def verify():
         monitor = sessions.SessionMonitor()
         watch = sessions.SessionWatch("general_access", "revoked")
@@ -227,7 +227,7 @@ def test_monitor_shares_one_check_for_many_tabs_and_releases_subscriptions(monke
 
 def test_monitor_retries_database_failure_without_revoking_sessions(monkeypatch):
     calls = []
-    def check(watches):
+    def check(watches, _check_sso):
         calls.append(1)
         if len(calls) == 1:
             raise OperationalError("test", {}, Exception("database temporarily unavailable"))
