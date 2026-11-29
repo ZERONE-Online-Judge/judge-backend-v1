@@ -110,6 +110,29 @@ of `RESEND_API_KEY` and `MAIL_DELIVERY_PROVIDER=resend`.
 Before rolling back to direct delivery, let shared receipts reconcile.
 Leave accepted deliveries in their existing state to prevent duplicate sends.
 
+### Private route to SSO
+
+Keep `SSO_API_URL=https://sso.zoj.kr/api` so TLS checks the SSO hostname.
+If the Contest host must use the private TLS ingress, create the optional
+`deploy/env/compose.override.yaml` on the Contest host and replace the IP
+placeholder with the ingress address:
+
+```yaml
+x-sso-ingress: &sso-ingress
+  extra_hosts:
+    sso.zoj.kr: "<private-ingress-ip>"
+services:
+  api-blue: *sso-ingress
+  api-green: *sso-ingress
+  mail-worker: *sso-ingress
+```
+
+Both deploy scripts load this file when present. For manual Compose commands,
+pass `-f deploy/compose.backend.yaml -f deploy/env/compose.override.yaml`.
+Check the merged configuration with `config --quiet` before deployment.
+The private ingress must accept HTTPS for `sso.zoj.kr` on port 443 from the
+Contest containers. Remove the override and redeploy to restore DNS routing.
+
 ### Core Judge relay
 
 Apply migration `0075_core_judge_dispatch` before enabling the relay. The

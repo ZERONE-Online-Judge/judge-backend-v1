@@ -10,9 +10,7 @@ fi
 BLUEGREEN="$DEPLOY_DIR/bluegreen.sh"
 COMPOSE_FILE="$DEPLOY_DIR/compose.backend.yaml"
 
-compose() {
-  docker compose -f "$COMPOSE_FILE" "$@"
-}
+. "$DEPLOY_DIR/compose.sh"
 
 log() {
   printf '%s\n' "[$(date '+%Y-%m-%d %H:%M:%S')] $*"

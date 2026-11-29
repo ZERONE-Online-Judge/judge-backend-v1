@@ -5,9 +5,7 @@ DEPLOY_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 COMPOSE_FILE="$DEPLOY_DIR/compose.backend.yaml"
 UPSTREAM_FILE="$DEPLOY_DIR/nginx/api-upstream.conf"
 
-compose() {
-  docker compose -f "$COMPOSE_FILE" "$@"
-}
+. "$DEPLOY_DIR/compose.sh"
 
 check_capacity() {
   postgres_limit=$(compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SHOW max_connections"')

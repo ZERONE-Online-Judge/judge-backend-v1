@@ -11,5 +11,6 @@ htmlcov/
 .DS_Store
 deploy/nginx/api-upstream.conf
 deploy/env/*.env
+deploy/env/compose.override.yaml
 deploy/env/judge-tls/
 deploy/env/editor-tls/
