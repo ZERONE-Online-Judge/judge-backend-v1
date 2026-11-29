@@ -9,9 +9,11 @@ capacity = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(capacity)
 
 
-def deployment(workers=8, api_pool=4, background_pool=2, overflow=0):
+def deployment(workers=8, api_pool=4, background_pool=2, overflow=0, relay=False):
     services = {}
     for name in ('api-blue', 'api-green', *capacity.WORKERS, 'migrate'):
+        if name == 'core-judge-worker' and not relay:
+            continue
         api = name.startswith('api-')
         services[name] = {
             'environment': {'DATABASE_POOL_SIZE': str(api_pool if api else background_pool),
@@ -45,6 +47,13 @@ def test_session_stream_profile_retains_deployment_headroom():
     assert capacity.validate(deployment(14, 3, 2), 160)['total'] == 122
     with pytest.raises(ValueError, match='exceeds'):
         capacity.validate(deployment(14, 3, 2), 128)
+
+
+def test_core_judge_relay_counts_against_connection_capacity():
+    config = deployment(14, 3, 2, relay=True)
+    assert capacity.validate(config, 160)['services']['core-judge-worker'] == 2
+    with pytest.raises(ValueError, match='exceeds'):
+        capacity.validate(config, 133)
 
 
 def test_worker_increase_is_rejected_before_database_exhaustion():

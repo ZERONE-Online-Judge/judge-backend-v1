@@ -122,6 +122,11 @@ Contest API with the `core-judge` profile.
 docker compose -f deploy/compose.backend.yaml --profile core-judge up -d core-judge-worker
 ```
 
+Set `COMPOSE_PROFILES=core-judge` in the Compose project environment for
+recurring deployments. The blue-green preflight counts the relay's Postgres
+pool, and the deployment refreshes its container after the API passes health
+checks.
+
 When these settings are enabled, legacy judge nodes stop claiming new
 Contest submissions while continuing to report in-flight results. The relay
 records a local dispatch, copies immutable judge data to Core, and applies

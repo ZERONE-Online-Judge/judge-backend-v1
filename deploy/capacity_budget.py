@@ -3,7 +3,10 @@ import argparse
 import json
 import sys
 
-WORKERS = ('mail-worker', 'notice-worker', 'bundle-worker', 'verification-ai-worker')
+WORKERS = (
+    'mail-worker', 'notice-worker', 'bundle-worker', 'verification-ai-worker',
+    'core-judge-worker',
+)
 
 
 def _number(value, label):

@@ -137,6 +137,11 @@ if [ -f "$DEPLOY_DIR/env/playground.env" ]; then
 fi
 RELEASE_VERSION="$release_version" compose up -d --build verification-ai-worker
 
+if compose config --services | grep -Fxq core-judge-worker; then
+  log "start Core Judge relay against the deployed API"
+  RELEASE_VERSION="$release_version" compose up -d --build core-judge-worker
+fi
+
 if [ "$active" = "blue" ] || [ "$active" = "green" ]; then
   log "stop previous api-$active"
   "$BLUEGREEN" stop "$active"
