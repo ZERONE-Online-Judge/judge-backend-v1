@@ -2,6 +2,7 @@
 import asyncio
 import logging
 from dataclasses import dataclass
+from time import monotonic
 from weakref import WeakKeyDictionary
 
 from fastapi import Request
@@ -12,10 +13,13 @@ from starlette.concurrency import run_in_threadpool
 from app.database import SessionLocal
 from app.models import now_utc
 from app.orm_models import GeneralSessionRow, StaffSessionRow, TeamSessionRow
+from app.services import sso_client
+from app.services.errors import AppError
 from app.services.security import decode_session_token, token_hash
 from app.services.store import _aware
 
 SESSION_CHECK_INTERVAL_SECONDS = 1
+SSO_CHECK_INTERVAL_SECONDS = 8
 SESSION_CHECK_BATCH_SIZE = 500
 logger = logging.getLogger(__name__)
 SESSION_TYPES = {
@@ -46,25 +50,47 @@ def resolve_session_watch(token: str | None) -> SessionWatch | None:
 
 
 def session_watch_active(watch: SessionWatch) -> bool:
-    model, _, _, expiry = SESSION_TYPES[watch.kind]
-    with SessionLocal() as db:
-        row = db.get(model, watch.session_id)
-        return bool(row and not row.revoked_at and _aware(getattr(row, expiry)) > now_utc())
+    return watch in active_session_watches({watch})
 
 
-def active_session_watches(watches: set[SessionWatch]) -> set[SessionWatch]:
+def active_session_watches(watches: set[SessionWatch], check_sso: bool = True) -> set[SessionWatch]:
     """One indexed query per batch/type, regardless of how many tabs watch it."""
     active = set()
+    bound = {}
     now = now_utc()
+    central = sso_client.enabled()
     with SessionLocal() as db:
         for kind, (model, id_field, _, expiry) in SESSION_TYPES.items():
+            if central and kind == "staff_access":
+                continue
             ids = [watch.session_id for watch in watches if watch.kind == kind]
             for offset in range(0, len(ids), SESSION_CHECK_BATCH_SIZE):
-                found = db.scalars(select(getattr(model, id_field)).where(
+                session_column = getattr(model, "sso_session_id", None)
+                columns = [getattr(model, id_field)]
+                if session_column is not None:
+                    columns.append(session_column)
+                found = db.execute(select(*columns).where(
                     getattr(model, id_field).in_(ids[offset:offset + SESSION_CHECK_BATCH_SIZE]),
                     model.revoked_at.is_(None), getattr(model, expiry) > now,
                 ))
-                active.update(SessionWatch(kind, session_id) for session_id in found)
+                for session_id, *linked in found:
+                    sso_session_id = linked[0] if linked else None
+                    if central != bool(sso_session_id):
+                        continue
+                    watch = SessionWatch(kind, session_id)
+                    active.add(watch)
+                    if check_sso and sso_session_id:
+                        bound.setdefault(sso_session_id, set()).add(watch)
+    for session_id, linked in bound.items():
+        try:
+            identity = sso_client.introspect(session_id)
+        except AppError:
+            # A temporary outage does not sign the browser out. Authorization
+            # on individual API requests still consults SSO independently.
+            logger.warning("SSO session status check unavailable; retrying")
+            break
+        if identity is None or identity.expires_at <= now.timestamp():
+            active.difference_update(linked)
     return active
 
 
@@ -92,10 +118,14 @@ class SessionMonitor:
             await asyncio.gather(task, return_exceptions=True)
 
     async def _run(self):
+        next_sso_check = 0.0
         while self.watchers:
             snapshot = set(self.watchers)
+            check_sso = monotonic() >= next_sso_check
+            if check_sso:
+                next_sso_check = monotonic() + SSO_CHECK_INTERVAL_SECONDS
             try:
-                active = await run_in_threadpool(active_session_watches, snapshot)
+                active = await run_in_threadpool(active_session_watches, snapshot, check_sso)
             except SQLAlchemyError:
                 # An unavailable database is not evidence that a user logged out.
                 # Normal API authorization still consults the database separately.

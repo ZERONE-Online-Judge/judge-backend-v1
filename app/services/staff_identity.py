@@ -4,6 +4,7 @@ import json
 from sqlalchemy import delete, func, select, update
 
 from app.models import now_utc
+from app.services import sso_client
 from app.orm_models import (
     ContestNoticeRow, ContestQuestionAnswerRow, GeneralSessionRow, MailQueueItemRow,
     OtpCodeRow, ParticipantPreviewQuestionRow, ParticipantPreviewSessionRow,
@@ -27,6 +28,8 @@ def rename_staff_identity(db, account: StaffAccountRow, actor_id: str | None, ne
     new_email = new_email.strip().lower()
     if old_email == new_email:
         return
+    if sso_client.enabled():
+        raise AppError(409, "sso_required", "통합 계정의 이메일은 ZOJ SSO에서 관리합니다. 이 대회의 권한만 옮기려면 운영자 계정 변경을 이용해 주세요.")
     actor = db.get(StaffAccountRow, actor_id) if actor_id else None
     if not actor:
         raise AppError(403, "email_change_scope_denied", "이 계정의 이메일을 변경할 권한이 없습니다.")

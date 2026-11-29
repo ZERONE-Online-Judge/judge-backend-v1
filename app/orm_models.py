@@ -520,6 +520,7 @@ class GeneralSessionRow(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     client_environment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sso_session_id: Mapped[str | None] = mapped_column(String(64), index=True)
 
 
 class ParticipantPreviewSessionRow(Base):
@@ -697,6 +698,7 @@ class TeamSessionRow(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     client_environment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sso_session_id: Mapped[str | None] = mapped_column(String(64), index=True)
 
 
 class PresentationAccountRow(Base):

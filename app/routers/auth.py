@@ -5,6 +5,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.settings import settings
 from app.services.access_logging import general_role, write_access_log
+from app.services import contest_sso, sso_client
 from app.services.client_environment import request_environment
 from app.services.presentation_access import is_presentation_email
 from app.services.errors import AppError
@@ -400,6 +401,8 @@ def general_me(request: Request):
 
 @router.post("/auth/general/refresh")
 def general_refresh(request: Request,response: Response,payload: GeneralRefreshRequest | None = None):
+    if sso_client.enabled():
+        return ok(request, contest_sso.restore(request, bearer_token(request)))
     from app.services.shared_login import COOKIE,set_cookie
     token=request.cookies.get(COOKIE) or (payload.refresh_token if payload else None)
     refreshed = store.refresh_general_session(token) if token else None
@@ -420,12 +423,14 @@ def general_refresh(request: Request,response: Response,payload: GeneralRefreshR
 
 
 @router.post("/auth/general/logout")
-def general_logout(payload: GeneralLogoutRequest, request: Request,response:Response):
+def general_logout(request: Request, response: Response, payload: GeneralLogoutRequest | None = None):
+    if sso_client.enabled():
+        return ok(request, contest_sso.logout(request, response))
     token = bearer_token(request)
     session = store.get_general_by_access_token(token) if token else None
     from app.services.shared_login import COOKIE,clear_cookie
     common=request.cookies.get(COOKIE)
-    revoked = store.revoke_general_session(None if common else token, common or payload.refresh_token)
+    revoked = store.revoke_general_session(None if common else token, common or (payload.refresh_token if payload else None))
     clear_cookie(response)
     if revoked:
         account = session.get("account", {}) if session else {}
@@ -442,6 +447,8 @@ def general_logout(payload: GeneralLogoutRequest, request: Request,response:Resp
 
 @router.post('/auth/general/sso')
 def restore_shared_login(request:Request,response:Response,payload:GeneralLogoutRequest | None = None):
+    if sso_client.enabled():
+        return ok(request, contest_sso.restore(request, bearer_token(request)))
     from app.services.shared_login import COOKIE,set_cookie
     origin=request.headers.get('origin')
     if settings.app_env=='production' and origin and origin.rstrip('/')!=settings.public_base_url.rstrip('/'):
@@ -458,6 +465,10 @@ def restore_shared_login(request:Request,response:Response,payload:GeneralLogout
 @router.api_route("/auth/general/logout", methods=["GET", "DELETE"])
 @router.api_route("/auth/logout", methods=["GET", "POST", "DELETE"])
 def general_logout_compat(request: Request, response: Response):
+    if sso_client.enabled():
+        if request.method != "POST":
+            raise AppError(405, "method_not_allowed", "POST 요청으로 로그아웃해 주세요.")
+        return ok(request, contest_sso.logout(request, response))
     token = bearer_token(request)
     session = store.get_general_by_access_token(token) if token else None
     from app.services.shared_login import COOKIE, clear_cookie

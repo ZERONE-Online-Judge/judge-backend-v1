@@ -26,7 +26,7 @@ from app.presentation_alerts import PRESENTATION_ALERT_FIELDS, default_alert_min
 from app.judge_languages import DEFAULT_LANGUAGES, LANGUAGES, NEW_LANGUAGES, RUNTIME_CAPABILITY, require_allowed, validate_languages
 from app.services.package_builder import is_editor_source_asset
 from app.services.problem_order import PROBLEM_ORDER_POLICY, problem_code_sort_key
-from app.services import icpc_ranking
+from app.services import icpc_ranking, sso_client
 from app.models import (
     AccessLog,
     Contest,
@@ -163,7 +163,7 @@ def _schedule_status(status: str, start_at: datetime, end_at: datetime, now: dat
 
 def _valid_session_token(token: str, expected_type: str) -> bool:
     if token.count(".") != 2:
-        return True
+        return not sso_client.enabled()
     return decode_session_token(token, expected_type) is not None
 
 
@@ -2111,9 +2111,12 @@ class DbStore:
             row = db.get(OtpCodeRow, email)
             return self._otp_retry_after_seconds(row, GENERAL_OTP_SCOPE)
 
-    def _general_profile(self, db: Session, email: str, issue_operator_session: bool = False) -> dict | None:
+    def _general_profile(
+        self, db: Session, email: str, issue_operator_session: bool = False,
+        *, sso_identity: sso_client.Identity | None = None,
+    ) -> dict | None:
         from app.orm_models import IdentityAccountRow
-        identity = db.scalar(select(IdentityAccountRow).where(IdentityAccountRow.email == email.lower()))
+        identity = sso_identity or db.scalar(select(IdentityAccountRow).where(IdentityAccountRow.email == email.lower()))
         participant_contests = []
         account = db.scalar(select(StaffAccountRow).where(StaffAccountRow.email == email))
         members = db.scalars(
@@ -2183,7 +2186,8 @@ class DbStore:
         if not members and not operator_contests and not account and not identity:
             return None
         return {
-            "account": {"email": email, "display_name": identity.display_name if identity else display_name or email, "account_id": identity.account_id if identity else None},
+            "account": {"email": email, "display_name": identity.display_name if identity else display_name or email, "account_id": identity.account_id if identity else None,
+                        **({"handle": sso_identity.handle} if sso_identity else {})},
             "participant_contests": sorted(participant_contests, key=lambda item: item["contest"]["start_at"]),
             "operator_contests": sorted(operator_contests, key=lambda item: item["contest"]["start_at"]),
             "operator_session": operator_session,
@@ -2343,7 +2347,8 @@ class DbStore:
             return self._issue_general_session(db, email, profile, strongly_verified=not demo_bypass, client_environment=client_environment)
 
     def get_general_by_access_token(self, access_token: str) -> dict | None:
-        if not _valid_session_token(access_token, "general_access"):
+        claims = decode_session_token(access_token, "general_access") if sso_client.enabled() else None
+        if not (claims if sso_client.enabled() else _valid_session_token(access_token, "general_access")):
             return None
         with self._session() as db:
             session = db.scalar(
@@ -2354,7 +2359,8 @@ class DbStore:
             )
             if not session or _aware(session.access_expires_at) <= now_utc():
                 return None
-            profile = self._general_profile(db, session.email, issue_operator_session=True)
+            profile = self._general_profile(db, session.email, issue_operator_session=True,
+                                            sso_identity=claims.get("sso_identity") if claims else None)
             self._touch_session(db, session)
             if profile:
                 profile["environment"] = decode_environment(session.client_environment)
@@ -2474,6 +2480,10 @@ class DbStore:
         parent_access_token: str | None = None,
         *, client_environment=None,
     ) -> tuple[ParticipantTeam, TeamMember, ContestDivision, str] | None:
+        claims = decode_session_token(parent_access_token, "general_access") if sso_client.enabled() and parent_access_token else None
+        identity = claims.get("sso_identity") if claims else None
+        if sso_client.enabled() and (identity is None or identity.email.lower() != email.lower()):
+            return None
         with self._session() as db:
             member = db.scalar(select(TeamMemberRow).join(ContestRow, ContestRow.contest_id == TeamMemberRow.contest_id).where(TeamMemberRow.contest_id == contest_id, func.lower(TeamMemberRow.email) == email.lower()))
             if not member:
@@ -2510,11 +2520,16 @@ class DbStore:
             member.active_sessions = 1
             member.last_login_at = now_utc()
             team.status = "active"
+            issued_at = now_utc()
+            lifetime = settings.participant_access_token_ttl_seconds
+            if identity:
+                lifetime = min(lifetime, max(1, identity.expires_at - int(issued_at.timestamp())))
             access_token = new_session_token(
                 "participant_access",
                 member.team_member_id,
-                settings.participant_access_token_ttl_seconds,
-                {"contest_id": contest_id, "team_id": team.participant_team_id, "division_id": team.division_id},
+                lifetime,
+                {"contest_id": contest_id, "team_id": team.participant_team_id, "division_id": team.division_id,
+                 **(sso_client.claims_for(identity) if identity else {})},
             )
             db.add(
                 TeamSessionRow(
@@ -2523,9 +2538,10 @@ class DbStore:
                     participant_team_id=team.participant_team_id,
                     team_member_id=member.team_member_id,
                     access_token_hash=token_hash(access_token),
-                    issued_at=now_utc(),
-                    expires_at=now_utc() + timedelta(seconds=settings.participant_access_token_ttl_seconds),
+                    issued_at=issued_at,
+                    expires_at=issued_at + timedelta(seconds=lifetime),
                     client_environment=encode_environment(client_environment),
+                    sso_session_id=identity.session_id if identity else None,
                 )
             )
             db.commit()

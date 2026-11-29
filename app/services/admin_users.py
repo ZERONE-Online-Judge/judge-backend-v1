@@ -11,6 +11,7 @@ from app.orm_models import (
     ParticipantTeamRow, StaffAccountRow, SubmissionRow, TeamMemberRow,
 )
 from app.services.contest_roles import title_for_roles, title_for_scopes
+from app.services import sso_client
 from app.services.errors import not_found
 from app.services.client_environment import active_user_sessions
 from app.services.store import OPERATOR_TEST_TEAM_PREFIX, _aware, _schedule_status
@@ -32,10 +33,13 @@ def _directory():
     members = _members().with_only_columns(
         func.lower(TeamMemberRow.email).label("email"), TeamMemberRow.name.label("name"),
         maintain_column_froms=True)
-    sources = union(
-        select(func.lower(IdentityAccountRow.email).label("email"), IdentityAccountRow.display_name.label("name")),
+    roster = [
         select(func.lower(StaffAccountRow.email).label("email"), StaffAccountRow.display_name.label("name")),
-        members).subquery()
+        members,
+    ]
+    if not sso_client.enabled():
+        roster.append(select(func.lower(IdentityAccountRow.email).label("email"), IdentityAccountRow.display_name.label("name")))
+    sources = union(*roster).subquery()
     return select(sources.c.email).where(
         sources.c.email != "", ~sources.c.email.endswith("@local.zoj", autoescape=True),
         ~sources.c.email.startswith("operator-test+", autoescape=True)), sources
@@ -47,10 +51,11 @@ def _summaries(db, emails):
                         roles=[], participant_contest_count=0) for email in emails}
     if not users:
         return users
-    for row in db.scalars(select(IdentityAccountRow).where(func.lower(IdentityAccountRow.email).in_(emails))):
-        user = users[row.email.lower()]
-        user.update(display_name=row.display_name, account_created_at=_aware(row.created_at))
-        user["names"].append(row.display_name)
+    if not sso_client.enabled():
+        for row in db.scalars(select(IdentityAccountRow).where(func.lower(IdentityAccountRow.email).in_(emails))):
+            user = users[row.email.lower()]
+            user.update(display_name=row.display_name, account_created_at=_aware(row.created_at))
+            user["names"].append(row.display_name)
     for row in db.scalars(select(StaffAccountRow).where(func.lower(StaffAccountRow.email).in_(emails))):
         user = users[row.email.lower()]
         if user["display_name"] == user["email"]:
@@ -68,8 +73,9 @@ def _summaries(db, emails):
         if ids:
             users[email]["roles"].append("participant")
         users[email]["participant_contest_count"] = len(ids)
-    for email, updated_at in db.execute(select(AccountPasswordRow.email, AccountPasswordRow.updated_at).where(func.lower(AccountPasswordRow.email).in_(emails))):
-        users[email.lower()].update(has_password=True, password_updated_at=datetime.fromtimestamp(updated_at, timezone.utc))
+    if not sso_client.enabled():
+        for email, updated_at in db.execute(select(AccountPasswordRow.email, AccountPasswordRow.updated_at).where(func.lower(AccountPasswordRow.email).in_(emails))):
+            users[email.lower()].update(has_password=True, password_updated_at=datetime.fromtimestamp(updated_at, timezone.utc))
     for user in users.values():
         user["names"] = sorted(set(name for name in user["names"] if name))
         if not user["roles"]:
@@ -98,16 +104,17 @@ def _ordered_users(query, sort: str, order: str):
             ).label("position"),
             maintain_column_froms=True,
         ).where(TeamMemberRow.name != func.lower(TeamMemberRow.email)).subquery()
-        ordered = (
-            ordered.outerjoin(identities, identities.c.email == matches.c.email)
-            .outerjoin(staff, staff.c.email == matches.c.email)
-            .outerjoin(members, (members.c.email == matches.c.email) & (members.c.position == 1))
+        ordered = ordered.outerjoin(staff, staff.c.email == matches.c.email).outerjoin(
+            members, (members.c.email == matches.c.email) & (members.c.position == 1),
         )
         # Match the display-name precedence used in the returned summaries.
-        value = func.lower(func.coalesce(
-            func.nullif(identities.c.name, matches.c.email),
+        labels = [
             func.nullif(staff.c.name, matches.c.email), members.c.name, matches.c.email,
-        ))
+        ]
+        if not sso_client.enabled():
+            ordered = ordered.outerjoin(identities, identities.c.email == matches.c.email)
+            labels.insert(0, func.nullif(identities.c.name, matches.c.email))
+        value = func.lower(func.coalesce(*labels))
     elif sort == "contest_count":
         counts = _members().with_only_columns(
             func.lower(TeamMemberRow.email).label("email"),
@@ -136,13 +143,17 @@ def _ordered_users(query, sort: str, order: str):
 
 
 def list_users(q: str, password: str, limit: int, offset: int, sort: str = "email", order: str = "asc"):
+    if sso_client.enabled():
+        password = "all"
+        if sort in {"created_at", "password_updated_at"}:
+            sort = "email"
     with SessionLocal() as db:
         query, sources = _directory()
         if q.strip():
             term = q.strip().lower()
             query = query.where(sources.c.email.contains(term, autoescape=True) | func.lower(sources.c.name).contains(term, autoescape=True))
-        password_exists = select(AccountPasswordRow.email).where(func.lower(AccountPasswordRow.email) == sources.c.email).exists()
         if password != "all":
+            password_exists = select(AccountPasswordRow.email).where(func.lower(AccountPasswordRow.email) == sources.c.email).exists()
             query = query.where(password_exists if password == "set" else ~password_exists)
         query = query.distinct()
         total = db.scalar(select(func.count()).select_from(query.subquery()))

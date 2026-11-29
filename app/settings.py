@@ -6,6 +6,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_env: str = "development"
+    sso_api_url: str = ""
+    sso_client_secret: SecretStr | None = None
     editor_bridge_secret: SecretStr | None = None
     editor_api_url: str = ""
     editor_ca_file: str | None = None

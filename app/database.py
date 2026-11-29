@@ -137,6 +137,10 @@ def create_schema() -> None:
             for table in ("submissions", "editor_judge_runs"):
                 if "progress_phase" not in {column["name"] for column in inspector.get_columns(table)}:
                     connection.execute(text(f"ALTER TABLE {table} ADD COLUMN progress_phase VARCHAR(32)"))
+            for table in ("general_sessions", "team_sessions"):
+                if "sso_session_id" not in {column["name"] for column in inspector.get_columns(table)}:
+                    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN sso_session_id VARCHAR(64)"))
+                connection.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table}_sso_session_id ON {table} (sso_session_id)"))
     with engine.begin() as connection:
         connection.execute(text("CREATE INDEX IF NOT EXISTS idx_submissions_submitted_id ON submissions (submitted_at DESC, submission_id DESC)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS idx_submissions_contest_submitted_id ON submissions (contest_id, submitted_at DESC, submission_id DESC)"))

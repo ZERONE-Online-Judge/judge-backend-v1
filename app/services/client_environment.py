@@ -103,17 +103,23 @@ def latest_descriptions(rows):
 def active_user_sessions(db, email):
     """Service-master user detail only; never use for contest-scoped views."""
     from app.orm_models import GeneralSessionRow, StaffAccountRow, StaffSessionRow, TeamMemberRow, TeamSessionRow
+    from app.services import sso_client
     rows = []
+    central = sso_client.enabled()
     for model, scope, email_column, join in [
         (GeneralSessionRow, "general", GeneralSessionRow.email, None),
         (StaffSessionRow, "staff", StaffAccountRow.email, StaffAccountRow),
         (TeamSessionRow, "participant", TeamMemberRow.email, TeamMemberRow),
     ]:
+        if central and scope == "staff":
+            continue
         query = select(model)
         if join is not None:
             query = query.join(join)
         expiry = model.expires_at if scope == "participant" else model.refresh_expires_at
         query = query.where(func.lower(email_column) == email.lower(), model.revoked_at.is_(None), expiry > now_utc())
+        if central:
+            query = query.where(model.sso_session_id.is_not(None))
         for row in db.scalars(query.order_by(func.coalesce(model.last_seen_at, model.issued_at).desc()).limit(SESSION_DESCRIPTION_LIMIT)):
             rows.append(describe_session(row, scope))
     return latest_descriptions(rows)

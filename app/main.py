@@ -20,6 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from app.routers import admin, analytics, auth, internal_judge, operator, participant, public, presentation, seo, seo_documents, storage
 from app.routers import problem_archives, verification_ai, editor_bridge, editor_library, editor_mail, editor_auth, editor_judging
 from app.services.errors import AppError
+from app.services import sso_client
 from app.services.audit_context import OPERATOR_PATH, VERIFICATION_PATH, operator_snapshot, verification_snapshot
 from app.services.authz import bearer_token
 from app.services.store import store
@@ -125,7 +126,10 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
     request.state.request_id = request.headers.get("x-request-id", f"req_{uuid4().hex}")
-    response = await call_next(request)
+    if sso_client.enabled() and sso_client.legacy_auth_path(request.url.path):
+        response = await app_error_handler(request, AppError(409, "sso_required", "ZOJ SSO에서 계정을 이용해 주세요."))
+    else:
+        response = await call_next(request)
     response.headers["x-request-id"] = request.state.request_id
     if request.url.path.startswith(('/api/auth/','/api/editor/auth/','/api/admin/judge/editor-jobs')):
         response.headers['Cache-Control']='no-store'

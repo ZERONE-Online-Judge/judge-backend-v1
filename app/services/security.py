@@ -82,6 +82,26 @@ def decode_session_token(token: str, expected_type: str | None = None) -> dict[s
         return None
     if int(payload.get("exp", 0)) <= int(time.time()):
         return None
+    from app.services import sso_client
+
+    kind = payload.get("typ")
+    if sso_client.enabled() and kind in {"general_refresh", "staff_access", "staff_refresh"}:
+        return None
+    if kind in {"general_access", "participant_access"}:
+        # The signed local token locates Contest permissions. The independent
+        # SSO session determines whether authentication is still valid.
+        if sso_client.enabled():
+            session_id = payload.get("sso_session_id")
+            if not isinstance(session_id, str):
+                return None
+            identity = sso_client.introspect(session_id)
+            if identity is None or identity.expires_at <= int(time.time()) or identity.account_id != payload.get("sso_account_id"):
+                return None
+            if kind == "general_access" and identity.email.lower() != str(payload.get("sub", "")).lower():
+                return None
+            payload["sso_identity"] = identity
+        elif payload.get("sso_session_id"):
+            return None
     return payload
 
 
