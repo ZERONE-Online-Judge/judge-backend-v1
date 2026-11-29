@@ -6618,6 +6618,58 @@ class DbStore:
             db.refresh(row)
             return _mail(row)
 
+    def claim_shared_mail(self, status: str, retry_after: timedelta) -> tuple[MailQueueItem, bool] | None:
+        now = now_utc()
+        with self._session() as db:
+            query = select(MailQueueItemRow).where(MailQueueItemRow.status == status)
+            if status == "pending":
+                query = query.order_by(MailQueueItemRow.created_at, MailQueueItemRow.mail_queue_id)
+            else:
+                query = query.where(MailQueueItemRow.shared_delivery_check_at <= now).order_by(
+                    MailQueueItemRow.shared_delivery_check_at, MailQueueItemRow.mail_queue_id,
+                )
+            row = db.scalar(query.limit(1).with_for_update(skip_locked=True))
+            if row is None:
+                return None
+            if status == "pending" and (
+                is_internal_mail_recipient(row.recipient_email)
+                or (row.contest_id and db.scalar(
+                    select(ContestRow.deleted_at).where(ContestRow.contest_id == row.contest_id)
+                    .execution_options(include_deleted_contests=True)
+                ) is not None)
+            ):
+                row.status = "canceled"
+            else:
+                if status == "pending":
+                    row.status = "sending"
+                    row.last_attempt_at = now
+                row.shared_delivery_check_at = now + retry_after
+            item = _mail(row), row.shared_delivery_accepted
+            db.commit()
+            return item
+
+    def reconcile_shared_mail(
+        self, mail_queue_id: str, status: str, next_check: datetime, sent_at: datetime | None = None,
+    ) -> None:
+        with self._session() as db:
+            row = db.scalar(select(MailQueueItemRow).where(
+                MailQueueItemRow.mail_queue_id == mail_queue_id,
+            ).with_for_update())
+            if row is None or row.shared_delivery_check_at is None:
+                return
+            if status in {"sent", "failed", "canceled"}:
+                row.shared_delivery_check_at = None
+                if row.status == "sending":
+                    row.status = status
+                    if status == "sent":
+                        row.sent_at = sent_at or now_utc()
+            else:
+                row.shared_delivery_accepted = True
+                row.shared_delivery_check_at = (
+                    now_utc() if row.status == "canceled" and status == "queued" else next_check
+                )
+            db.commit()
+
     def mark_pending_mail_sent(self) -> list[MailQueueItem]:
         sent = []
         for item in self.pending_mail():

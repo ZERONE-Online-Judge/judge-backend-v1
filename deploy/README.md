@@ -83,7 +83,9 @@ Services:
 - `postgres`: production DB
 - `redis`: reserved runtime queue/cache dependency
 - `minio` and `minio-init`: object storage and bucket creation, internal compose network only
-- `mail-worker`: SMTP or Resend mail queue consumer
+- `mail-worker`: dispatches Contest's queue and tracks delivery receipts. In
+  SSO mode it hands off messages to the shared mail worker. In legacy mode it
+  sends through SMTP or Resend directly.
 - `verification-ai-worker`: shared GPT analysis of verification verdict mismatches; configure `OPENAI_API_KEY` in `deploy/env/backend.env`. See [configuration, cache and troubleshooting](../docs/verification-ai.md).
 - `notice-worker`: scheduled emergency notice publisher
 - `postgres-backup`: legacy optional profile, daily database-only `pg_dump -Fc`
@@ -96,6 +98,17 @@ The legacy profile below covers only the database and is not a replacement:
 ```bash
 docker compose -f backend_v1/deploy/compose.backend.yaml --profile backup up -d postgres-backup
 ```
+
+When switching to ZOJ SSO, first finish or verify any deliveries already
+marked `sending` by the direct worker. Apply migration `0074_shared_mail_delivery`,
+start the shared mail service, and set `SSO_API_URL` and `SSO_CLIENT_SECRET`
+for the Contest stack. Leave Contest's `mail-worker` running to schedule
+reminders, hand off queued messages, and update the existing mail logs.
+After the switch, its SMTP or Resend sending credentials are unnecessary.
+For the optional admin Resend usage view, keep its existing read-only use
+of `RESEND_API_KEY` and `MAIL_DELIVERY_PROVIDER=resend`.
+Before rolling back to direct delivery, let shared receipts reconcile.
+Leave accepted deliveries in their existing state to prevent duplicate sends.
 
 ## 4. Blue-Green API Deploy
 

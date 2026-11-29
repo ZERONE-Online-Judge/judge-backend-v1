@@ -1,5 +1,5 @@
 """Remove a contest from the service without destroying historical data."""
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 
 from app.database import SessionLocal
 from app.models import now_utc
@@ -28,6 +28,12 @@ def delete_contest(contest_id: str, confirm_title: str):
         db.execute(update(TeamMemberRow).where(TeamMemberRow.contest_id == contest_id).values(active_sessions=0, session_revoked_at=now))
         db.execute(delete(ParticipantPreviewSessionRow).where(ParticipantPreviewSessionRow.contest_id == contest_id))
         db.execute(update(NotificationRow).where(NotificationRow.contest_id == contest_id, NotificationRow.deleted_at.is_(None)).values(deleted_at=now))
-        db.execute(update(MailQueueItemRow).where(MailQueueItemRow.contest_id == contest_id, MailQueueItemRow.status == "pending").values(status="canceled"))
+        db.execute(update(MailQueueItemRow).where(
+            MailQueueItemRow.contest_id == contest_id,
+            or_(
+                MailQueueItemRow.status == "pending",
+                (MailQueueItemRow.status == "sending") & MailQueueItemRow.shared_delivery_check_at.is_not(None),
+            ),
+        ).values(status="canceled"))
         db.commit()
         return {"deleted": True, "contest_id": contest_id, "title": contest.title}

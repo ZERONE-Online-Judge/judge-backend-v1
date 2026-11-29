@@ -13,7 +13,10 @@ from app.settings import settings
 
 COOKIE = "zoj_identity"
 ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
-_ACTION = re.compile(r"(?:session|logout|profile|accounts/(?:by-email|[A-Za-z0-9_-]{1,64})|sessions/[A-Za-z0-9_-]{1,64}/introspect)")
+_ACTION = re.compile(
+    r"session|logout|profile|accounts/(?:by-email|[A-Za-z0-9_-]{1,64})"
+    r"|sessions/[A-Za-z0-9_-]{1,64}/introspect|mail(?:/[A-Za-z0-9_-]{1,64}(?:/cancel)?)?"
+)
 
 
 class Identity(BaseModel):
@@ -61,6 +64,12 @@ def call(action: str, body: dict) -> dict:
             code = result["error"]["code"]
             if code in {"authentication_required", "account_not_found"}:
                 raise AppError(response.status_code, code, "ZOJ SSO 계정 또는 세션을 확인할 수 없습니다.")
+            if code == "mail_not_found" and action.startswith("mail/") and response.status_code == 404:
+                raise AppError(404, code, "공통 메일 발송 기록을 찾을 수 없습니다.")
+        if action == "mail" and response.status_code == 409 and result["error"]["code"] == "mail_delivery_conflict":
+            raise AppError(409, "mail_delivery_conflict", "이미 등록된 메일의 발송 정보가 일치하지 않습니다.")
+        if action == "mail" and response.status_code in {413, 422}:
+            raise AppError(422, "mail_invalid", "공통 메일의 발송 정보를 확인해 주세요.")
         if not response.is_success:
             raise ValueError("SSO request was rejected")
         data = result["data"]

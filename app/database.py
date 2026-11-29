@@ -357,11 +357,14 @@ def create_schema() -> None:
                 with engine.begin() as connection:
                     connection.execute(text("ALTER TABLE mail_queue ADD COLUMN body_html TEXT"))
             with engine.begin() as connection:
-                for name, kind in (("contest_id", "VARCHAR(36)"), ("last_attempt_at", "DATETIME"), ("sent_at", "DATETIME")):
+                for name, kind in (("contest_id", "VARCHAR(36)"), ("last_attempt_at", "DATETIME"),
+                                   ("sent_at", "DATETIME"), ("shared_delivery_check_at", "DATETIME"),
+                                   ("shared_delivery_accepted", "BOOLEAN NOT NULL DEFAULT false")):
                     if name not in columns:
                         connection.execute(text(f"ALTER TABLE mail_queue ADD COLUMN {name} {kind}"))
                 connection.execute(text("CREATE INDEX IF NOT EXISTS idx_mail_queue_created ON mail_queue (created_at, mail_queue_id)"))
                 connection.execute(text("CREATE INDEX IF NOT EXISTS idx_mail_queue_contest_created ON mail_queue (contest_id, created_at, mail_queue_id)"))
+                connection.execute(text("CREATE INDEX IF NOT EXISTS idx_mail_queue_shared_delivery ON mail_queue (shared_delivery_check_at, mail_queue_id)"))
                 if "contest_id" not in columns:
                     from app.services.mail_log_backfill import backfill_mail_contests
                     backfill_mail_contests(connection)

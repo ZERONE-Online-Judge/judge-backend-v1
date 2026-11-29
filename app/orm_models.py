@@ -545,6 +545,7 @@ class ParticipantPreviewQuestionRow(Base):
 
 class MailQueueItemRow(Base):
     __tablename__ = "mail_queue"
+    __table_args__ = (Index("idx_mail_queue_shared_delivery", "shared_delivery_check_at", "mail_queue_id"),)
 
     mail_queue_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     contest_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
@@ -555,6 +556,8 @@ class MailQueueItemRow(Base):
     body_html: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
     last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    shared_delivery_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    shared_delivery_accepted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
