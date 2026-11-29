@@ -19,6 +19,7 @@ from fastapi.exceptions import RequestValidationError
 
 from app.routers import admin, analytics, auth, internal_judge, operator, participant, public, presentation, seo, seo_documents, storage
 from app.routers import problem_archives, verification_ai, editor_bridge, editor_library, editor_mail, editor_auth, editor_judging
+from app.routers import core_admin
 from app.services.errors import AppError
 from app.services import sso_client
 from app.services.audit_context import OPERATOR_PATH, VERIFICATION_PATH, operator_snapshot, verification_snapshot
@@ -505,6 +506,7 @@ app.include_router(seo_documents.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
 app.include_router(participant.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
+app.include_router(core_admin.router, prefix="/api")
 app.include_router(operator.router, prefix="/api")
 app.include_router(problem_archives.router, prefix="/api")
 app.include_router(editor_bridge.router, prefix="/api")
