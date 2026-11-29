@@ -150,6 +150,25 @@ recurring deployments. The blue-green preflight counts the relay's Postgres
 pool, and the deployment refreshes its container after the API passes health
 checks.
 
+For a private CA, place the CA certificate at `deploy/env/core-judge-ca.crt`
+and set `CORE_JUDGE_CA_FILE=/certs/core-judge-ca.crt` in `deploy/env/backend.env`.
+Merge the following mount into the optional `deploy/env/compose.override.yaml`
+alongside any existing overrides. The relay verifies the HTTPS hostname
+or IP against the Core certificate and uses the configured CA for this
+connection.
+
+```yaml
+services:
+  core-judge-worker:
+    volumes:
+      - type: bind
+        source: ./env/core-judge-ca.crt
+        target: /certs/core-judge-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
 When these settings are enabled, legacy judge nodes stop claiming new
 Contest submissions while continuing to report in-flight results. The relay
 records a local dispatch, copies immutable judge data to Core, and applies

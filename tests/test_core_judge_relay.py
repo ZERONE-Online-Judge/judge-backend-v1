@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import ssl
 
+import certifi
 import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
@@ -70,6 +72,22 @@ def test_core_judge_settings_reject_partial_and_invalid_settings():
                  core_judge_token=TOKEN, core_judge_worker_secret=SECRET)
     assert Settings(core_judge_api_url="https://judge.zoj.kr/api", core_judge_token=TOKEN,
                     core_judge_worker_secret=SECRET).core_judge_enabled
+
+
+def test_core_judge_trusts_the_configured_ca_and_verifies_hostname(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "core_judge_ca_file", None)
+    assert relay._tls_verification() is True
+
+    monkeypatch.setattr(settings, "core_judge_ca_file", certifi.where())
+    context = relay._tls_verification()
+    assert isinstance(context, ssl.SSLContext)
+    assert context.check_hostname
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.cert_store_stats()["x509_ca"] > 0
+
+    monkeypatch.setattr(settings, "core_judge_ca_file", str(tmp_path / "missing.crt"))
+    with pytest.raises(FileNotFoundError):
+        relay._tls_verification()
 
 
 def test_contest_core_scores_testcases_and_preserves_staged_rejudge(context, bridge):

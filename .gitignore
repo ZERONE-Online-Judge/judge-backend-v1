@@ -14,3 +14,4 @@ deploy/env/*.env
 deploy/env/compose.override.yaml
 deploy/env/judge-tls/
 deploy/env/editor-tls/
+deploy/env/core-judge-ca.crt

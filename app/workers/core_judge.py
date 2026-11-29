@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import ssl
 import tempfile
 import time
 from collections import OrderedDict
@@ -33,6 +34,12 @@ SYSTEM_ERROR = {"final_status": "system_error", "judge_message": "공용 채점 
 
 class DispatchRejected(ValueError):
     """The assignment cannot be judged with the original immutable input."""
+
+
+def _tls_verification() -> ssl.SSLContext | bool:
+    if settings.core_judge_ca_file:
+        return ssl.create_default_context(cafile=settings.core_judge_ca_file)
+    return True
 
 
 class JudgeClient:
@@ -252,13 +259,14 @@ def reconcile(node_id, secret, entry, client):
 def main():
     if not settings.core_judge_enabled:
         raise RuntimeError("Configure the Core Judge endpoint, token and local dispatch credential")
+    verify = _tls_verification()
     secret = settings.core_judge_worker_secret.get_secret_value()
     node_id = register(secret)
     stop = Event()
     keeper = Thread(target=renew_all, args=(secret, stop), daemon=True)
     keeper.start()
     try:
-        with httpx.Client(timeout=httpx.Timeout(12, connect=4), trust_env=False, follow_redirects=False) as http:
+        with httpx.Client(verify=verify, timeout=httpx.Timeout(12, connect=4), trust_env=False, follow_redirects=False) as http:
             client = JudgeClient(http)
             while True:
                 try:

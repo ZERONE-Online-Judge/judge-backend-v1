@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     core_judge_api_url: str = ""
     core_judge_token: SecretStr | None = None
     core_judge_worker_secret: SecretStr | None = None
+    core_judge_ca_file: str | None = None
     core_judge_window: int = Field(default=24, ge=1, le=128)
     core_judge_poll_seconds: float = Field(default=2, ge=0.5, le=15)
 
