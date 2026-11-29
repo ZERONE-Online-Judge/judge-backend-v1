@@ -119,7 +119,7 @@ def test_share_document_is_a_valid_non_indexed_entry_page(context):
     code = contest_sharing.get_or_create(context['cid'])
     metadata = build_page_metadata('/share/' + code)
     assert metadata['status_code'] == 200
-    assert metadata['title'] == '대회 공유 링크 | ZOJ'
+    assert metadata['title'] == 'ZOJ Contest | 대회 공유 링크'
     assert 'noindex' in metadata['robots']
     assert metadata['structured_data'] == []
     assert context['contest'].title not in str(metadata)
