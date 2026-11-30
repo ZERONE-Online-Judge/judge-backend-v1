@@ -113,14 +113,19 @@ def _has_started(contest) -> bool:
     return now_utc() >= contest.start_at
 
 
-def _optional_participant(request: Request, contest_id: str) -> dict | None:
+def _optional_contest_viewer(request: Request, contest_id: str) -> tuple[dict | None, str | None]:
     token = bearer_token(request)
     if not token:
-        return None
-    return (
-        store.get_participant_by_access_token(contest_id, token)
-        or store.get_participant_by_general_access_token(contest_id, token)
-    )
+        return None, None
+    participant = store.get_participant_by_access_token(contest_id, token)
+    if participant:
+        return participant, participant.get("_sso_actor_account_id")
+    return store.get_contest_viewer_by_general_access_token(contest_id, token)
+
+
+def _optional_participant(request: Request, contest_id: str) -> dict | None:
+    participant, _ = _optional_contest_viewer(request, contest_id)
+    return participant
 
 
 def _require_contest_participant(request: Request, contest_id: str) -> dict:
@@ -170,23 +175,23 @@ def _allow_visible_resource(access: ContestResourceAccess, participant: dict | N
     return participant is not None
 
 
-def _allow_problem_view(request: Request, contest_id: str, division_id: str | None = None) -> tuple[dict | None, object]:
-    participant = _optional_participant(request, contest_id)
+def _allow_problem_view(request: Request, contest_id: str, division_id: str | None = None) -> tuple[dict | None, object, str | None]:
+    participant, actor_account_id = _optional_contest_viewer(request, contest_id)
     contest = store.get_contest(contest_id) if participant and participant.get("is_preview") else store.get_public_contest(contest_id, allow_private=bool(participant))
     if not contest:
         raise not_found()
     if participant and participant.get("is_preview"):
         if division_id and participant["division"].division_id != division_id:
             raise not_found("Division is not available for this participant.")
-        return participant, contest
+        return participant, contest, actor_account_id
     if _is_ended(contest):
         if _allow_after_end_resource(contest, contest.problem_access_after_end, participant):
-            return participant, contest
+            return participant, contest, actor_account_id
         raise not_found()
     if participant and division_id and participant["division"].division_id != division_id:
         raise not_found("Division is not available for this participant.")
     if _allow_started_resource(contest, contest.problem_access_after_end, participant):
-        return participant, contest
+        return participant, contest, actor_account_id
     raise not_found()
 
 
@@ -431,7 +436,7 @@ def participant_me(contest_id: str, request: Request):
 @router.get("/contests/{contest_id}/workspace")
 @request_database
 def workspace(contest_id: str, request: Request, team_member_email: str | None = None):
-    participant, contest = _allow_problem_view(request, contest_id)
+    participant, contest, _ = _allow_problem_view(request, contest_id)
     divisions = store.contest_divisions(contest_id)
     division = participant["division"] if participant else (divisions[0] if divisions else None)
     if not division:
@@ -455,7 +460,7 @@ def workspace(contest_id: str, request: Request, team_member_email: str | None =
 @router.get("/contests/{contest_id}/divisions/{division_id}/workspace")
 @request_database
 def division_workspace(contest_id: str, division_id: str, request: Request):
-    participant, contest = _allow_problem_view(request, contest_id, division_id)
+    participant, contest, _ = _allow_problem_view(request, contest_id, division_id)
     division = store.get_division(contest_id, division_id)
     if not division:
         raise not_found()
@@ -477,7 +482,7 @@ def division_workspace(contest_id: str, division_id: str, request: Request):
 @router.get("/contests/{contest_id}/problems")
 @request_database
 def problems(contest_id: str, request: Request):
-    participant, _ = _allow_problem_view(request, contest_id)
+    participant, _, _ = _allow_problem_view(request, contest_id)
     divisions = store.contest_divisions(contest_id)
     division_id = participant["division"].division_id if participant else (divisions[0].division_id if divisions else None)
     solve_statuses = _problem_solve_statuses(contest_id, participant)
@@ -490,7 +495,7 @@ def problems(contest_id: str, request: Request):
 @router.get("/contests/{contest_id}/divisions/{division_id}/problems")
 @request_database
 def division_problems(contest_id: str, division_id: str, request: Request):
-    participant, _ = _allow_problem_view(request, contest_id, division_id)
+    participant, _, _ = _allow_problem_view(request, contest_id, division_id)
     if not store.get_division(contest_id, division_id):
         raise not_found()
     solve_statuses = _problem_solve_statuses(contest_id, participant)
@@ -506,7 +511,7 @@ def problem_detail(contest_id: str, problem_id: str, request: Request):
     problem = store.get_problem(problem_id)
     if not problem or problem.contest_id != contest_id:
         raise not_found()
-    participant, contest = _allow_problem_view(request, contest_id, problem.division_id)
+    participant, contest, _ = _allow_problem_view(request, contest_id, problem.division_id)
     return ok(
         request,
         _problem_payload(
@@ -523,7 +528,7 @@ def problem_assets(contest_id: str, problem_id: str, request: Request):
     problem = store.get_problem(problem_id)
     if not problem or problem.contest_id != contest_id:
         raise not_found()
-    participant, contest = _allow_problem_view(request, contest_id, problem.division_id)
+    participant, contest, _ = _allow_problem_view(request, contest_id, problem.division_id)
     include_editorial_assets = _allow_editorial_view(contest, participant)
     try:
         assets = [
@@ -582,7 +587,7 @@ def create_mock_submission(contest_id: str, problem_id: str, payload: Submission
     problem = store.get_problem(problem_id)
     if not problem or problem.contest_id != contest_id:
         raise not_found()
-    participant, contest = _allow_problem_view(request, contest_id, problem.division_id)
+    participant, contest, actor_account_id = _allow_problem_view(request, contest_id, problem.division_id)
     if participant and participant.get("is_preview"):
         raise permission_denied("미리보기에서는 참가자 제출 기능을 사용해 주세요.")
     if not _is_ended(contest) or not contest.mock_judging_enabled:
@@ -598,7 +603,7 @@ def create_mock_submission(contest_id: str, problem_id: str, payload: Submission
     try:
         submission = store.create_mock_submission(
             contest_id, problem_id, payload.language, payload.source_code,
-            actor_account_id=participant.get("_sso_actor_account_id") if participant else None,
+            actor_account_id=actor_account_id,
         )
     except ValueError:
         raise not_found()
@@ -623,7 +628,7 @@ async def wait_mock_submission_status(
         problem = store.get_problem(submission.problem_id)
         if not problem:
             raise not_found()
-        participant, contest = _allow_problem_view(request, contest_id, problem.division_id)
+        participant, contest, _ = _allow_problem_view(request, contest_id, problem.division_id)
         if participant and participant.get("is_preview"):
             raise permission_denied("미리보기에서는 참가자 제출 기능을 사용해 주세요.")
         if not _is_ended(contest) or not contest.mock_judging_enabled:

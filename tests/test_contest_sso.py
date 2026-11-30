@@ -10,8 +10,8 @@ from sqlalchemy import select
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import ContestStatus, now_utc
-from app.orm_models import GeneralSessionRow, IdentityAccountRow, StaffAccountRow, TeamSessionRow
+from app.models import ContestResourceAccess, ContestStatus, now_utc
+from app.orm_models import GeneralSessionRow, IdentityAccountRow, JudgeJobActorReceiptRow, JudgeJobRow, StaffAccountRow, TeamSessionRow
 from app.services import sso_client
 from app.services.security import new_session_token, token_hash
 from app.services.session_events import SessionWatch, session_watch_active
@@ -105,6 +105,52 @@ def test_sso_restores_canonical_identity_and_uses_local_staff_authorization(brow
     assert result["account"]["display_name"] == "갱신한 공통 이름"
     assert result["operator_session"]["access_token"] == session["access_token"]
     assert result["operator_session"]["staff"]["is_service_master"] is True
+    assert store.get_staff_by_general_access_token(session["access_token"]).sso_account_id == identity["account_id"]
+    assert "sso_account_id" not in result["operator_session"]["staff"]
+
+
+def test_public_mock_judging_records_only_active_verified_bearer_actor(browser):
+    client, identity, _ = browser
+    session = restore(client)
+    assert session["participant_contests"] == []
+    now = now_utc()
+    contest = store.create_contest(
+        "SSO public mock", "ZOJ", "Mock judging example",
+        now - timedelta(hours=3), now - timedelta(hours=1), now - timedelta(hours=2),
+        status=ContestStatus.ENDED,
+    )
+    cid = contest.contest_id
+    division = store.create_contest_division(cid, "A", "General")
+    problem = store.create_problem(cid, division.division_id, "A", "Sample", "Sample", 1000, 128, None, 1)
+    pid = problem.problem_id
+    tests = store.create_testcase_set(cid, pid, True)
+    store.add_testcase(cid, pid, tests.testcase_set_id, 1, "fixture.in", "fixture.out", "a" * 64, "b" * 64, None, None)
+    store.update_contest_settings(cid, problem_access_after_end=ContestResourceAccess.PUBLIC, mock_judging_enabled=True)
+    path = f"/api/contests/{cid}/problems/{pid}/mock-submissions"
+
+    def recorded_actor(token=None):
+        response = client.post(path, headers=authorize(token) if token else {},
+                               json={"language": "cpp17", "source_code": "int main() {}"})
+        assert response.status_code == 200, response.text
+        assert identity["account_id"] not in response.text
+        sid = response.json()["data"]["submission_id"]
+        with SessionLocal() as db:
+            job = db.scalar(select(JudgeJobRow).where(JudgeJobRow.submission_id == sid))
+            receipt = db.get(JudgeJobActorReceiptRow, job.actor_receipt_id) if job.actor_receipt_id else None
+            return receipt.account_id if receipt else None
+
+    assert recorded_actor() is None  # A shared SSO cookie is not the request bearer.
+    token = session["access_token"]
+    assert recorded_actor(token) == identity["account_id"]
+    unissued = new_session_token(
+        "general_access", identity["email"], 3600,
+        {"sso_session_id": identity["session_id"], "sso_account_id": identity["account_id"]},
+    )
+    assert recorded_actor(unissued) is None
+    with SessionLocal.begin() as db:
+        local = db.scalar(select(GeneralSessionRow).where(GeneralSessionRow.access_token_hash == token_hash(token)))
+        local.revoked_at = now
+    assert recorded_actor(token) is None
 
 
 def test_sso_handle_enrollment_precedes_contest_restore(browser):

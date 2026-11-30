@@ -2386,9 +2386,15 @@ class DbStore:
             return profile
 
     def get_participant_by_general_access_token(self, contest_id: str, access_token: str, *, enforce_access: bool = True) -> dict | None:
+        participant, _ = self.get_contest_viewer_by_general_access_token(contest_id, access_token, enforce_access=enforce_access)
+        return participant
+
+    def get_contest_viewer_by_general_access_token(
+        self, contest_id: str, access_token: str, *, enforce_access: bool = True,
+    ) -> tuple[dict | None, str | None]:
         claims = _session_token_claims(access_token, "general_access")
         if claims is None:
-            return None
+            return None, None
         with self._session() as db:
             session = db.scalar(
                 select(GeneralSessionRow).where(
@@ -2397,7 +2403,8 @@ class DbStore:
                 )
             )
             if not session or _aware(session.access_expires_at) <= now_utc():
-                return None
+                return None, None
+            account_id = sso_client.verified_account_id(claims)
             member = db.scalar(
                 select(TeamMemberRow).join(ContestRow, ContestRow.contest_id == TeamMemberRow.contest_id).where(
                     TeamMemberRow.contest_id == contest_id,
@@ -2405,7 +2412,7 @@ class DbStore:
                 )
             )
             if not member:
-                return None
+                return None, account_id
             team = db.scalar(
                 select(ParticipantTeamRow)
                 .options(selectinload(ParticipantTeamRow.members))
@@ -2414,7 +2421,7 @@ class DbStore:
             division = db.get(ContestDivisionRow, team.division_id) if team else None
             self._touch_session(db, session)
             if not team or not division:
-                return None
+                return None, account_id
             if enforce_access:
                 require_participant_access(team, member)
             team_model = _participant_team(team)
@@ -2427,9 +2434,9 @@ class DbStore:
                 "member": member_model,
                 "division": _division(division),
             }
-            if account_id := sso_client.verified_account_id(claims):
+            if account_id:
                 participant["_sso_actor_account_id"] = account_id
-            return participant
+            return participant, account_id
 
     def get_staff_by_general_access_token(self, access_token: str, *, touch: bool = True) -> StaffAccount | None:
         claims = _session_token_claims(access_token, "general_access")
