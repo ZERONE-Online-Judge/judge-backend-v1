@@ -11,6 +11,7 @@ from app.orm_models import (
     StaffAccountRow, StaffSessionRow, SubmissionRow, TeamMemberRow,
 )
 from app.services.errors import AppError
+from app.services.contest_reminders import cancel_operator_reminders
 
 
 def _permission(scopes: dict, contest_id: str, permission: str) -> bool:
@@ -95,3 +96,5 @@ def rename_staff_identity(db, account: StaffAccountRow, actor_id: str | None, ne
         if changed:
             row.payload = json.dumps(payload)
     account.email = new_email
+    account.contest_invited_at = {cid: revoked_at.isoformat() for cid, scopes in target_scopes.items() if scopes}
+    cancel_operator_reminders(db, old_email)

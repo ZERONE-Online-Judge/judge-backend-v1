@@ -98,6 +98,7 @@ from app.orm_models import (
     TestcaseSetRow,
 )
 from app.services.contest_roles import permissions_for_roles, roles_for_scopes, title_for_roles, title_for_scopes
+from app.services.contest_reminders import OPERATOR_REMINDER_TYPES, REMINDER_WINDOWS, cancel_operator_reminders, previous_invitation_times
 from app.services.automatic_notices import compact_automatic_notice, legacy_scheduled_notice, scheduled_notice_copy, scheduled_notice_id
 from app.services.notice_countdown import LABELS as COUNTDOWN_LABELS, countdown_template, notice_template, render_notice
 from app.services.security import decode_session_token, hash_password, new_session_token, token_hash
@@ -108,7 +109,9 @@ from app import scoring
 from app.services import rejudging
 from app.services.storage import object_storage
 from app.services.mail_templates import (
+    MailContent,
     absolute_url,
+    contest_operator_reminder_mail,
     contest_reminder_mail,
     login_verification_mail,
     participant_invite_mail,
@@ -2888,6 +2891,8 @@ class DbStore:
                 permissions = permissions_for_roles(roles)
             if not {"contest.*", "contest.participant.preview"}.intersection(permissions):
                 db.execute(delete(ParticipantPreviewSessionRow).where(ParticipantPreviewSessionRow.staff_account_id == account.staff_account_id, ParticipantPreviewSessionRow.contest_id == contest_id))
+            if not scopes.get(contest_id):
+                account.contest_invited_at = {**(account.contest_invited_at or {}), contest_id: now_utc().isoformat()}
             scopes[contest_id] = permissions
             selections[contest_id] = roles
             if contest.owner_staff_account_id == account.staff_account_id and contest_id not in protected:
@@ -2968,6 +2973,8 @@ class DbStore:
             self._check_operator_mutation(db, contest, account, None, actor)
             db.execute(delete(ParticipantPreviewSessionRow).where(ParticipantPreviewSessionRow.staff_account_id == account.staff_account_id, ParticipantPreviewSessionRow.contest_id == contest_id))
             scopes.pop(contest_id, None)
+            account.contest_invited_at = {cid: stamp for cid, stamp in (account.contest_invited_at or {}).items() if cid != contest_id}
+            cancel_operator_reminders(db, account.email, contest_id)
             selections = json.loads(account.contest_roles or "{}")
             selections.pop(contest_id, None)
             account.contest_scopes = json.dumps(scopes)
@@ -3685,6 +3692,7 @@ class DbStore:
             if errors:
                 raise ParticipantCreationError(errors)
             team = ParticipantTeamRow(contest_id=contest_id, division_id=division_id, team_name=team_name, status="invited")
+            invited_at = now_utc()
             db.add(team)
             db.flush()
             db.add(
@@ -3694,6 +3702,7 @@ class DbStore:
                     role=TeamMemberRole.LEADER.value,
                     name=leader_name,
                     email=leader_email,
+                    invited_at=invited_at,
                 )
             )
             for name, email in members:
@@ -3704,6 +3713,7 @@ class DbStore:
                         role=TeamMemberRole.MEMBER.value,
                         name=name,
                         email=email,
+                        invited_at=invited_at,
                     )
                 )
             db.commit()
@@ -3880,6 +3890,7 @@ class DbStore:
                 role=role.value,
                 name=name,
                 email=email,
+                invited_at=now_utc(),
             )
             db.add(row)
             db.commit()
@@ -3920,6 +3931,7 @@ class DbStore:
                 if staff_conflicts:
                     raise ValueError(f"participant email cannot be operator/staff account: {staff_conflicts[0]}")
                 row.email = email
+                row.invited_at = now_utc()
                 self._cancel_pending_participant_mail_rows(db, [old_email])
             if name is not None:
                 row.name = name
@@ -5583,6 +5595,7 @@ class DbStore:
             select(MailQueueItemRow).where(
                 func.lower(MailQueueItemRow.recipient_email).in_(normalized),
                 MailQueueItemRow.status.in_(["pending", "sending"]),
+                MailQueueItemRow.mail_type.not_in(OPERATOR_REMINDER_TYPES),
             )
         ).all()
         for row in rows:
@@ -5590,11 +5603,6 @@ class DbStore:
         return len(rows)
 
     def enqueue_due_contest_reminders(self) -> int:
-        reminder_windows = [
-            ("24h", timedelta(hours=24), "24시간"),
-            ("1h", timedelta(hours=1), "1시간"),
-            ("10m", timedelta(minutes=10), "10분"),
-        ]
         now = now_utc()
         queued_count = 0
         with self._session() as db:
@@ -5603,21 +5611,44 @@ class DbStore:
                     ContestRow.status.in_([ContestStatus.OPEN.value, ContestStatus.RUNNING.value]),
                     ContestRow.start_at > now,
                     ContestRow.start_at <= now + timedelta(hours=24),
-                )
+                ).with_for_update(skip_locked=True)
             ).all()
+            if not contests:
+                return 0
+            staff = db.scalars(select(StaffAccountRow).where(StaffAccountRow.is_service_master.is_(False))).all()
+            operator_assignments = [(account, json.loads(account.contest_scopes or "{}")) for account in staff]
             for contest in contests:
-                starts_in = _aware(contest.start_at) - now
-                for code, window, label in reminder_windows:
-                    if starts_in < timedelta(0) or starts_in > window:
+                contest_id = contest.contest_id
+                starts_at = _aware(contest.start_at)
+                invited_cutoff = starts_at - timedelta(hours=24)
+                starts_in = starts_at - now
+                previous_invites = previous_invitation_times(db, contest_id)
+                operators = [account for account, scopes in operator_assignments if scopes.get(contest_id)]
+                teams = db.scalars(
+                    select(ParticipantTeamRow)
+                    .options(selectinload(ParticipantTeamRow.members))
+                    .where(
+                        ParticipantTeamRow.contest_id == contest_id,
+                        ~ParticipantTeamRow.team_name.startswith(OPERATOR_TEST_TEAM_PREFIX),
+                    )
+                ).all()
+                for code, window, label, instruction in REMINDER_WINDOWS:
+                    if starts_in > window:
                         continue
-                    teams = db.scalars(
-                        select(ParticipantTeamRow)
-                        .options(selectinload(ParticipantTeamRow.members))
-                        .where(
-                            ParticipantTeamRow.contest_id == contest.contest_id,
-                            ~ParticipantTeamRow.team_name.startswith(OPERATOR_TEST_TEAM_PREFIX),
-                        )
-                    ).all()
+                    operator_content = contest_operator_reminder_mail(
+                        contest_title=contest.title,
+                        organization_name=contest.organization_name,
+                        starts_at=starts_at,
+                        remaining_label=label,
+                        instruction=instruction,
+                        console_url=absolute_url(f"/operator/contests/{contest_id}"),
+                    )
+                    for account in operators:
+                        stamp = (account.contest_invited_at or {}).get(contest_id)
+                        invited_at = datetime.fromisoformat(stamp) if stamp else previous_invites.get(("contest_operator_assigned", account.email.lower()))
+                        if code == "24h" and (invited_at is None or _aware(invited_at) > invited_cutoff):
+                            continue
+                        queued_count += self._queue_contest_reminder(db, contest_id, f"contest_operator_reminder_{code}", account.email, operator_content)
                     for team in teams:
                         division = db.get(ContestDivisionRow, team.division_id)
                         if not division:
@@ -5627,29 +5658,31 @@ class DbStore:
                             organization_name=contest.organization_name,
                             team_name=team.team_name,
                             division_name=division.name,
-                            starts_at=_aware(contest.start_at),
+                            starts_at=starts_at,
                             remaining_label=label,
-                            contest_url=absolute_url(f"/contests/{contest.contest_id}"),
+                            contest_url=absolute_url(f"/contests/{contest_id}"),
                         )
                         mail_type = f"contest_reminder_{code}"
                         for member in team.members:
-                            if is_internal_mail_recipient(member.email):
+                            invited_at = member.invited_at or previous_invites.get(("participant_invited", member.email.lower()))
+                            if code == "24h" and (invited_at is None or _aware(invited_at) > invited_cutoff):
                                 continue
-                            if self._mail_exists(db, mail_type, member.email, content.subject, contest.contest_id):
-                                continue
-                            db.add(
-                                MailQueueItemRow(
-                                    mail_type=mail_type,
-                                    contest_id=contest.contest_id,
-                                    recipient_email=member.email,
-                                    subject=content.subject,
-                                    body_text=content.body_text,
-                                    body_html=content.body_html,
-                                )
-                            )
-                            queued_count += 1
+                            queued_count += self._queue_contest_reminder(db, contest_id, mail_type, member.email, content)
             db.commit()
         return queued_count
+
+    def _queue_contest_reminder(self, db: Session, contest_id: str, mail_type: str, email: str, content: MailContent) -> int:
+        if is_internal_mail_recipient(email) or self._mail_exists(db, mail_type, email, content.subject, contest_id):
+            return 0
+        db.add(MailQueueItemRow(
+            mail_type=mail_type,
+            contest_id=contest_id,
+            recipient_email=email,
+            subject=content.subject,
+            body_text=content.body_text,
+            body_html=content.body_html,
+        ))
+        return 1
 
     def enqueue_due_contest_emergency_notices(self) -> int:
         if not settings.feature_emergency_notice_auto:

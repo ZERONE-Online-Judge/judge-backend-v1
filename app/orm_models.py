@@ -112,6 +112,7 @@ class TeamMemberRow(Base):
     role: Mapped[str] = mapped_column(String(32))
     name: Mapped[str] = mapped_column(String(120))
     email: Mapped[str] = mapped_column(String(255), index=True)
+    invited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=now_utc)
     active_sessions: Mapped[int] = mapped_column(Integer, default=0)
     access_blocked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     access_block_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -405,6 +406,7 @@ class StaffAccountRow(Base):
     contest_scopes: Mapped[str] = mapped_column(Text, default="{}")
     contest_roles: Mapped[str] = mapped_column(Text, default="{}")
     protected_master_contests: Mapped[str] = mapped_column(Text, default="[]")
+    contest_invited_at: Mapped[dict[str, str]] = mapped_column(JSON, default=dict, server_default="{}")
 
 
 class EditorNonceRow(Base):

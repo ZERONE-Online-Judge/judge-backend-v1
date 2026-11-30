@@ -291,6 +291,27 @@ def contest_reminder_mail(*, contest_title: str, organization_name: str, team_na
     )
 
 
+def contest_operator_reminder_mail(*, contest_title: str, organization_name: str, starts_at: datetime, remaining_label: str, instruction: str, console_url: str) -> MailContent:
+    starts_at_text = format_korean_datetime(starts_at)
+    lead = f"{contest_title} 시작까지 {remaining_label} 남았습니다."
+    prefix = "[ZOJ] "
+    suffix = f" 시작 {remaining_label} 전 · 운영진 안내"
+    subject_title = contest_title[:255 - len(prefix) - len(suffix)]
+    return MailContent(
+        subject=f"{prefix}{subject_title}{suffix}",
+        body_text="\n".join([lead, instruction, "", f"시작: {starts_at_text} KST", f"운영 화면: {console_url}"]),
+        body_html=render_branded_email(
+            title=f"대회 시작 {remaining_label} 전",
+            eyebrow="대회 운영진 안내",
+            preheader=f"{contest_title} 운영 준비를 확인해 주세요.",
+            body=[lead, instruction],
+            meta=[("대회", contest_title), ("주최", organization_name), ("시작", f"{starts_at_text} KST")],
+            button_label="대회 운영 화면 열기",
+            button_url=console_url,
+        ),
+    )
+
+
 def contest_notice_mail(
     *,
     contest_title: str,

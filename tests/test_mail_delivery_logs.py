@@ -122,8 +122,9 @@ def test_generated_invites_reminders_and_participant_otp_keep_contest_scope(cont
     assert store.create_general_otp(c['recipient'])
     with store._session() as db:
         mails = db.scalars(sa.select(MailQueueItemRow).where(MailQueueItemRow.recipient_email == c['recipient'])).all()
-        for kind in ('participant_invited', 'participant_otp', 'contest_reminder_24h', 'contest_reminder_1h', 'contest_reminder_10m'):
+        for kind in ('participant_invited', 'participant_otp', 'contest_reminder_1h', 'contest_reminder_10m'):
             assert {row.contest_id for row in mails if row.mail_type == kind} == {c['cid'], c['other']}
+        assert all(row.mail_type != 'contest_reminder_24h' for row in mails)
         assert all(row.contest_id is None for row in mails if row.mail_type == 'general_otp')
     assert all(row['mail_type'] != 'general_otp' for row in get_logs(c)['data'])
 

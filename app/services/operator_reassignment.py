@@ -4,7 +4,9 @@ import json
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
+from app.models import now_utc
 from app.orm_models import ContestRow, IdentityAccountRow, ParticipantPreviewSessionRow, StaffAccountRow
+from app.services.contest_reminders import cancel_operator_reminders
 from app.services.contest_roles import permissions_for_roles
 from app.services.errors import AppError
 
@@ -54,12 +56,17 @@ def replace_account(store, contest_id, source_email, target_email, display_name,
             for row, granted in ((source, False), (target, True)):
                 scopes = json.loads(row.contest_scopes or "{}")
                 selections = json.loads(row.contest_roles or "{}")
+                invited_at = dict(row.contest_invited_at or {})
                 if granted:
                     scopes[contest_id], selections[contest_id] = permissions, roles
+                    invited_at[contest_id] = now_utc().isoformat()
                 else:
                     scopes.pop(contest_id, None)
                     selections.pop(contest_id, None)
+                    invited_at.pop(contest_id, None)
+                row.contest_invited_at = invited_at
                 row.contest_scopes, row.contest_roles = json.dumps(scopes), json.dumps(selections)
+            cancel_operator_reminders(db, source_email, contest_id)
             db.execute(delete(ParticipantPreviewSessionRow).where(
                 ParticipantPreviewSessionRow.staff_account_id.in_([source.staff_account_id, target.staff_account_id]),
                 ParticipantPreviewSessionRow.contest_id == contest_id))

@@ -140,6 +140,10 @@ def create_schema() -> None:
             for field in ("show_staff_credits_before_end", "show_staff_credits_after_end"):
                 if field not in contest_columns:
                     connection.execute(text(f"ALTER TABLE contests ADD COLUMN {field} BOOLEAN NOT NULL DEFAULT true"))
+            if "invited_at" not in {column["name"] for column in inspector.get_columns("team_members")}:
+                connection.execute(text("ALTER TABLE team_members ADD COLUMN invited_at DATETIME"))
+            if "contest_invited_at" not in {column["name"] for column in inspector.get_columns("staff_accounts")}:
+                connection.execute(text("ALTER TABLE staff_accounts ADD COLUMN contest_invited_at JSON NOT NULL DEFAULT '{}'"))
             for table in ("submissions", "editor_judge_runs"):
                 if "progress_phase" not in {column["name"] for column in inspector.get_columns(table)}:
                     connection.execute(text(f"ALTER TABLE {table} ADD COLUMN progress_phase VARCHAR(32)"))

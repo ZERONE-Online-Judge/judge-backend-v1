@@ -10,6 +10,7 @@ from sqlalchemy import and_, case, func, or_, select
 
 from app.database import SessionLocal
 from app.orm_models import ContestRow, MailQueueItemRow
+from app.services.contest_reminders import OPERATOR_REMINDER_TYPES
 from app.services.errors import AppError
 
 PREVIEW_MAIL_TYPES = frozenset({
@@ -17,6 +18,7 @@ PREVIEW_MAIL_TYPES = frozenset({
     "contest_question_answered", "contest_reminder_24h", "contest_reminder_1h",
     "contest_reminder_10m", "contact_inquiry_created", "contact_inquiry_answered",
     "contest_settings_updated", "contest_notice_created", "editor_access",
+    *OPERATOR_REMINDER_TYPES,
 })
 
 
