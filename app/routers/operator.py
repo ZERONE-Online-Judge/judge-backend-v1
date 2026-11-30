@@ -59,7 +59,7 @@ def contest_share_link(contest_id: str, request: Request):
 
 
 OPERATOR_TEST_TEAM_PREFIX = "__operator_test__"
-from app.judge_languages import LANGUAGES, ProgrammingLanguages, validate_languages
+from app.judge_languages import ContestProgrammingLanguages, LANGUAGES, ProgrammingLanguages, validate_languages
 SUPPORTED_JUDGE_LANGUAGES = set(LANGUAGES)
 
 
@@ -149,7 +149,7 @@ class TeamMemberUpdateRequest(BaseModel):
     email: EmailStr | None = None
 
 
-class ContestSettingsUpdateRequest(BaseModel):
+class ContestSettingsUpdateRequest(ContestProgrammingLanguages):
     scoring_mode: Literal["icpc", "ioi"] | None = None
     title: str | None = None
     organization_name: str | None = None
@@ -1569,7 +1569,7 @@ async def create_problem(contest_id: str, payload: ProblemCreateRequest, request
             time_limit_ms=payload.time_limit_ms,
             memory_limit_mb=payload.memory_limit_mb,
             language_resource_limits=_clean_language_resource_limits(payload.language_resource_limits),
-            allowed_languages=payload.allowed_languages,
+            allowed_languages=payload.allowed_languages if "allowed_languages" in payload.model_fields_set else None,
             display_order=payload.display_order,
             default_statement_language=payload.default_statement_language,
             statement_translations={k: v.model_dump() for k, v in payload.statement_translations.items()},

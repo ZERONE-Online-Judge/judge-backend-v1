@@ -130,6 +130,8 @@ def create_schema() -> None:
                 connection.execute(text("ALTER TABLE bundle_warm_queue ADD COLUMN bundle_storage_key VARCHAR(512)"))
                 connection.execute(text("CREATE UNIQUE INDEX ix_bundle_warm_version ON bundle_warm_queue (bundle_storage_key)"))
             contest_columns = {column["name"] for column in inspector.get_columns("contests")}
+            if "allowed_languages" not in contest_columns:
+                connection.execute(text("ALTER TABLE contests ADD COLUMN allowed_languages JSON"))
             if "overview_format" not in contest_columns:
                 connection.execute(text("ALTER TABLE contests ADD COLUMN overview_format VARCHAR(16) NOT NULL DEFAULT 'markdown'"))
             for field in ("organizer_name", "sponsor_name"):

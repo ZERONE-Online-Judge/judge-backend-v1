@@ -4,6 +4,7 @@ from datetime import timezone
 from sqlalchemy import func, select
 
 from app.database import SessionLocal
+from app.judge_languages import require_allowed
 from app.models import (
     ContestQuestion, ContestQuestionAnswer, ParticipantTeam, SubmissionStatus,
     TeamMember, TeamMemberRole, now_utc,
@@ -123,6 +124,7 @@ def create_preview_submission(contest_id: str, problem_id: str, participant: dic
         contest, problem = _submission_context(db, contest_id, problem_id)
         if problem.division_id != participant["division"].division_id:
             raise ValueError("division mismatch")
+        require_allowed(problem, language, contest.allowed_languages)
         require_active_testcases(db, problem_id)
         submission = SubmissionRow(
             scoring_mode=contest.scoring_mode or "icpc",

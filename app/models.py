@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
 from app.problem_languages import ProblemStatements
-from app.judge_languages import ProgrammingLanguages
+from app.judge_languages import ContestProgrammingLanguages, ProgrammingLanguages
 from app.presentation_alerts import AlertMinutes, default_alert_minutes
 
 
@@ -136,7 +136,7 @@ ContestOverviewFormat = Literal["text", "markdown", "html"]
 ContestAffiliationName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)]
 
 
-class Contest(BaseModel):
+class Contest(ContestProgrammingLanguages):
     contest_id: str = Field(default_factory=new_id)
     title: str
     organization_name: str

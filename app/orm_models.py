@@ -27,6 +27,7 @@ class ContestRow(Base):
     freeze_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     problem_access_after_end: Mapped[str] = mapped_column(String(32), default="private")
     scoring_mode: Mapped[str] = mapped_column(String(16), default="icpc", server_default="icpc")
+    allowed_languages: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     scoreboard_public_during_contest: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     hide_participation_counts_before_start: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     show_staff_credits_before_end: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))

@@ -560,7 +560,7 @@ def create_submission(contest_id: str, problem_id: str, payload: SubmissionCreat
     problem = store.get_problem(problem_id)
     if not problem or problem.contest_id != contest_id:
         raise not_found()
-    require_allowed(problem, payload.language)
+    require_allowed(problem, payload.language, contest.allowed_languages)
     try:
         submission = (
             create_preview_submission(contest_id, problem_id, participant, payload.language, payload.source_code)

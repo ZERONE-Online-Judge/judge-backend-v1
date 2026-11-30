@@ -23,7 +23,10 @@ from app.settings import settings
 from app.problem_languages import validate_statement_fields
 from app.problem_codes import normalize_problem_code
 from app.presentation_alerts import PRESENTATION_ALERT_FIELDS, default_alert_minutes, normalize_alert_minutes
-from app.judge_languages import DEFAULT_LANGUAGES, LANGUAGES, NEW_LANGUAGES, RUNTIME_CAPABILITY, require_allowed, validate_languages
+from app.judge_languages import (
+    DEFAULT_LANGUAGES, LANGUAGES, NEW_LANGUAGES, RUNTIME_CAPABILITY, canonical_language,
+    require_allowed, require_problem_language_subset, validate_languages,
+)
 from app.services.package_builder import is_editor_source_asset
 from app.services.problem_order import PROBLEM_ORDER_POLICY, problem_code_sort_key
 from app.services import icpc_ranking, sso_client
@@ -185,6 +188,7 @@ def _contest(row: ContestRow, *, release_locked: bool = False, scoring_locked: b
         freeze_at=_aware(row.freeze_at),
         problem_access_after_end=ContestResourceAccess(row.problem_access_after_end or "private"),
         scoring_mode=row.scoring_mode or "icpc",
+        allowed_languages=row.allowed_languages,
         scoring_mode_locked=scoring_locked,
         scoreboard_public_during_contest=bool(row.scoreboard_public_during_contest),
         hide_participation_counts_before_start=bool(row.hide_participation_counts_before_start),
@@ -434,12 +438,16 @@ def _normalize_source_code(source_code: str) -> str:
     return source_code.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _share_contest_for_submission_policy(db: Session, contest_id: str) -> ContestRow | None:
+    return db.scalar(select(ContestRow).where(ContestRow.contest_id == contest_id)
+        .with_for_update(read=True, key_share=True).execution_options(populate_existing=True))
+
+
 def _submission_context(db: Session, contest_id: str, problem_id: str):
     # Settings and subtask changes take FOR UPDATE on these rows. Shared key
     # locks keep the first submission's mode/configuration current until its
     # insert commits without serializing submissions from different teams.
-    contest = db.scalar(select(ContestRow).where(ContestRow.contest_id == contest_id)
-        .with_for_update(read=True, key_share=True).execution_options(populate_existing=True))
+    contest = _share_contest_for_submission_policy(db, contest_id)
     problem = db.scalar(select(ProblemRow).where(ProblemRow.problem_id == problem_id)
         .with_for_update(read=True, key_share=True).execution_options(populate_existing=True))
     if not contest or not problem or problem.contest_id != contest_id:
@@ -3499,6 +3507,7 @@ class DbStore:
             "freeze_at",
             "problem_access_after_end",
             "scoring_mode",
+            "allowed_languages",
             "scoreboard_public_during_contest",
             "hide_participation_counts_before_start",
             "show_staff_credits_before_end",
@@ -3534,6 +3543,11 @@ class DbStore:
                     raise AppError(422, "scoring_mode_invalid", "채점 방식은 ICPC 또는 IOI를 선택하세요.")
                 if values["scoring_mode"] != row.scoring_mode and scoring.mode_locked(db, contest_id):
                     raise AppError(409, "scoring_mode_locked", "제출 또는 결과 발표 기록이 있는 대회의 채점 방식은 변경할 수 없습니다.")
+            if values.get("allowed_languages") is not None:
+                try:
+                    values["allowed_languages"] = validate_languages(values["allowed_languages"])
+                except ValueError as error:
+                    raise AppError(422, "validation_error", str(error)) from error
             for field in PRESENTATION_ALERT_FIELDS:
                 if field in values:
                     try:
@@ -3549,7 +3563,7 @@ class DbStore:
                 row.scoreboard_frozen_at = now_utc() if next_freeze_mode == ScoreboardFreezeMode.FROZEN else None
             for key, value in values.items():
                 if key in allowed and (
-                    value is not None or key == "emergency_notice"
+                    value is not None or key in {"emergency_notice", "allowed_languages"}
                 ):
                     # An equivalent offset timestamp is a no-op. In particular,
                     # SQLite must not persist its local clock as naive UTC.
@@ -3937,7 +3951,13 @@ class DbStore:
         allowed_languages: list[str] | None = None,
     ) -> Problem:
         problem_code = normalize_problem_code(problem_code)
+        language_choice = validate_languages(list(DEFAULT_LANGUAGES) if allowed_languages is None else allowed_languages)
         with self._session() as db:
+            if allowed_languages is not None:
+                contest = _share_contest_for_submission_policy(db, contest_id)
+                if contest is None:
+                    raise ValueError("division not found")
+                require_problem_language_subset(language_choice, contest.allowed_languages)
             division = db.get(ContestDivisionRow, division_id)
             if not division or division.contest_id != contest_id:
                 raise ValueError("division not found")
@@ -3952,7 +3972,7 @@ class DbStore:
                 time_limit_ms=time_limit_ms,
                 memory_limit_mb=memory_limit_mb,
                 language_resource_limits=language_resource_limits or {},
-                allowed_languages=validate_languages(allowed_languages if allowed_languages is not None else list(DEFAULT_LANGUAGES)),
+                allowed_languages=language_choice,
                 display_order=display_order,
             )
             db.add(row)
@@ -4171,7 +4191,14 @@ class DbStore:
 
     def update_problem(self, contest_id: str, problem_id: str, **values) -> Problem | None:
         with self._session() as db:
-            row = db.get(ProblemRow, problem_id)
+            if "allowed_languages" in values:
+                contest = _share_contest_for_submission_policy(db, contest_id)
+                if contest is None:
+                    return None
+                row = db.scalar(select(ProblemRow).where(ProblemRow.problem_id == problem_id, ProblemRow.contest_id == contest_id)
+                    .with_for_update().execution_options(populate_existing=True))
+            else:
+                row = db.get(ProblemRow, problem_id)
             if not row or row.contest_id != contest_id:
                 return None
             if any(k in values for k in ("default_statement_language", "statement_translations", "editorial_translations")):
@@ -4180,7 +4207,11 @@ class DbStore:
                     values.get("statement_translations") if values.get("statement_translations") is not None else row.statement_translations or {},
                     values.get("editorial_translations") if values.get("editorial_translations") is not None else row.editorial_translations or {}))
             if "allowed_languages" in values:
-                values["allowed_languages"] = validate_languages(values["allowed_languages"])
+                selected = validate_languages(values["allowed_languages"])
+                current = {canonical_language(language) for language in (row.allowed_languages or DEFAULT_LANGUAGES)}
+                if set(selected) != current:
+                    require_problem_language_subset(selected, contest.allowed_languages)
+                values["allowed_languages"] = selected
             if values.get("problem_code") is not None:
                 values["problem_code"] = normalize_problem_code(values["problem_code"])
             for key, value in values.items():
@@ -4481,7 +4512,7 @@ class DbStore:
         source_code = _normalize_source_code(source_code)
         with self._session() as db:
             contest, problem = _submission_context(db, contest_id, problem_id)
-            require_allowed(problem, language)
+            require_allowed(problem, language, contest.allowed_languages)
             member = db.scalar(select(TeamMemberRow).where(TeamMemberRow.contest_id == contest_id, TeamMemberRow.email == team_member_email))
             if not member:
                 raise ValueError("team member not registered")
@@ -4627,7 +4658,7 @@ class DbStore:
         with self._session() as db:
             contest, problem = _submission_context(db, contest_id, problem_id)
             require_active_testcases(db, problem_id)
-            require_allowed(problem, language)
+            require_allowed(problem, language, contest.allowed_languages)
             submission = SubmissionRow(
                 scoring_mode=contest.scoring_mode or "icpc",
                 contest_id=contest_id,
