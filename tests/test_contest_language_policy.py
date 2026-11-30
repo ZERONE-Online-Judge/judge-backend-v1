@@ -148,6 +148,11 @@ def test_current_python_is_admitted_when_a_legacy_problem_still_has_the_old_id(p
         json={"source_code": "print(1)", "language": "python311"})
     assert response.status_code == 200, response.text
     assert response.json()["data"]["language"] == "python311"
+    with pytest.raises(AppError) as error:
+        store.create_mock_submission(c["cid"], pid, "python313", "print(1)")
+    assert error.value.code == "contest_language_not_allowed"
+    store.update_contest_settings(c["cid"], allowed_languages=None)
+    assert store.create_mock_submission(c["cid"], pid, "python313", "print(1)").language == "python313"
 
 
 def test_contest_language_policy_migration_keeps_existing_contests(monkeypatch):

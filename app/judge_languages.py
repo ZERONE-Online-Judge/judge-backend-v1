@@ -45,7 +45,7 @@ def require_problem_language_subset(problem_languages, contest_languages):
 def require_allowed(problem, language, contest_languages=None):
     if language not in LANGUAGES:
         raise AppError(422, "unsupported_language", "지원하지 않는 제출 언어입니다.")
-    if contest_languages is not None and canonical_language(language) not in contest_languages:
+    if contest_languages is not None and language not in contest_languages:
         raise AppError(422, "contest_language_not_allowed", "이 대회에서 허용하지 않는 제출 언어입니다.")
     problem_languages = problem.allowed_languages
     if language not in problem_languages and not (language == "python311" and "python313" in problem_languages):
