@@ -6,7 +6,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 from sqlalchemy import func, select
 
 from app.database import SessionLocal
@@ -16,6 +16,7 @@ from app.orm_models import (
     RejudgingRow, SubmissionRow, TeamMemberRow,
 )
 from app.settings import settings
+from app.services.core_judge_actors import resolve_judge_actors
 from app.services.core_user_context import contest_context, user_summaries
 
 
@@ -41,6 +42,30 @@ router = APIRouter(
 class UserContextRequest(BaseModel):
     emails: list[EmailStr] = Field(min_length=1, max_length=50)
     detail: bool = False
+
+
+JudgeActorId = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")]
+
+
+class JudgeActorsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_job_ids: list[JudgeActorId] = Field(max_length=40)
+    core_job_ids: list[JudgeActorId] = Field(max_length=40)
+
+    @model_validator(mode="after")
+    def limit_lookups(self):
+        if len(self.source_job_ids) + len(self.core_job_ids) > 40:
+            raise ValueError("At most 40 judge job identifiers are supported")
+        return self
+
+
+@router.post("/judge-actors")
+def judge_actors(payload: JudgeActorsRequest, response: Response):
+    with SessionLocal() as db:
+        actors = resolve_judge_actors(db, payload.source_job_ids, payload.core_job_ids)
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"data": actors}
 
 
 @router.post("/user-context")

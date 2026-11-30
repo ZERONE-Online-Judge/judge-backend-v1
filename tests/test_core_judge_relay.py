@@ -31,6 +31,7 @@ class CoreFixture:
         self.artifacts = {}
         self.jobs = {}
         self.assignments = {}
+        self.source_jobs = {}
         self.detached_results = {}
 
     def request(self, request):
@@ -48,6 +49,7 @@ class CoreFixture:
         if request.method == "POST" and path == "/jobs":
             body = json.loads(request.read())
             self.assignments[body["id"]] = body
+            self.source_jobs[body["id"]] = request.headers.get("X-ZOJ-Source-Job-Id")
             self.jobs[body["id"]] = {"status": "waiting"}
             return httpx.Response(202, json={"data": self.jobs[body["id"]]})
         if path.endswith("/result"):
@@ -107,6 +109,8 @@ def test_contest_core_scores_testcases_and_preserves_staged_rejudge(context, bri
     relay.reconcile(node, SECRET, entry, client)
     job_id = entry.dispatch_id
     submitted = fake.assignments[job_id]
+    assert fake.source_jobs[job_id] == entry.job_id
+    assert "judge_job_id" not in submitted["assignment"]
     assert submitted["queue"] == "normal"
     assert "zoj-judge-subtasks-v1" in submitted["required_capabilities"]
     assert set(fake.artifacts.values()) == {b"1\n", b"2\n"}
@@ -127,6 +131,7 @@ def test_contest_core_scores_testcases_and_preserves_staged_rejudge(context, bri
     [entry] = relay.pending()
     relay.reconcile(node, SECRET, entry, client)
     assert fake.assignments[entry.dispatch_id]["queue"] == "bulk"
+    assert fake.source_jobs[entry.dispatch_id] == entry.job_id
     fake.jobs[entry.dispatch_id] = {"status": "completed", "result": {"final_status": "accepted", "testcase_results": [
         partial, {"index": 2, "final_status": "accepted"},
     ]}}

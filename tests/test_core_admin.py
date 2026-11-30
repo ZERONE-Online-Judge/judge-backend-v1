@@ -7,7 +7,11 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
-from app.orm_models import AccessLogRow, ContestDivisionRow, ContestRow, OperationalAuditLogRow, ParticipantTeamRow, StaffAccountRow, TeamMemberRow
+from app.orm_models import (
+    AccessLogRow, ContestDivisionRow, ContestRow, CoreJudgeDispatchRow, JudgeJobRow, OperationalAuditLogRow,
+    ParticipantTeamRow, ProblemRow, RejudgingItemRow, RejudgingRow, StaffAccountRow, SubmissionRow, TeamMemberRow,
+    VerificationTaskRow, VerificationTrialRow,
+)
 from app.routers import core_admin
 from app.services import admin_users, core_user_context
 from app.settings import settings
@@ -106,4 +110,91 @@ def test_shared_account_context_includes_unenrolled_users_and_public_fields(monk
     assert result["operator_contests"][0]["contest_title"] == "테스트 대회"
     assert {event["kind"] for event in result["activity"]} == {"access", "operation"}
     assert "private" not in details.text
+    engine.dispose()
+
+
+def test_judge_actor_bridge_links_owned_dispatches_and_durable_requests(monkeypatch, tmp_path):
+    engine = create_engine("sqlite:///" + str(tmp_path / "judge-actors.db"))
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    monkeypatch.setattr(core_admin, "SessionLocal", sessions)
+    monkeypatch.setattr(settings, "core_admin_token", SecretStr(TOKEN))
+    now = datetime(2026, 11, 29, 5, 30, tzinfo=timezone.utc)
+    with sessions.begin() as db:
+        db.add(ContestRow(contest_id="event", title="대회", organization_name="ZOJ", overview="",
+                          status="running", start_at=now, end_at=now, freeze_at=now))
+        db.add(ContestDivisionRow(division_id="division", contest_id="event", code="open", name="일반부"))
+        db.add(ProblemRow(problem_id="problem", contest_id="event", division_id="division", problem_code="A",
+                          title="문제", statement="", time_limit_ms=1000, memory_limit_mb=256, display_order=1))
+        db.add(ParticipantTeamRow(participant_team_id="team", contest_id="event", division_id="division", team_name="팀"))
+        db.add(TeamMemberRow(team_member_id="member", contest_id="event", participant_team_id="team",
+                            role="leader", name="공개하지 않을 이름", email="Member@Example.COM"))
+        db.add(StaffAccountRow(staff_account_id="verifier", display_name="검증 요청자", email="verifier@example.com"))
+        submissions = {
+            "normal": ("participant", None),
+            "operator": ("operator_test", "operator@example.com"),
+            "preview": ("participant_preview", "preview@example.com"),
+            "verification": ("verification_trial", None),
+            "system": ("verification_trial", None),
+            "mock": ("mock_judging", None),
+            "unregistered": ("operator_test", "not-an-email"),
+        }
+        for name, (kind, email) in submissions.items():
+            db.add(SubmissionRow(
+                submission_id=name, contest_id="event", division_id="division", problem_id="problem",
+                participant_team_id="team" if name == "normal" else None,
+                team_member_id="member" if name == "normal" else None,
+                submission_kind=kind, submitted_by_email=email, language="cpp17",
+                source_code="private source", status="judging",
+            ))
+        for index, name in enumerate([*submissions, "rejudge"]):
+            db.add(JudgeJobRow(judge_job_id=name + "-job", submission_id="normal" if name == "rejudge" else name,
+                               contest_id="event", division_id="division", status="running",
+                               queue_position=index, lease_token="live-lease"))
+        db.add(RejudgingRow(rejudging_id="rejudge", contest_id="event", problem_id="problem", status="running",
+                           reason="private reason", scope={}, judge_context={}, context_hash="hash", requested_by_name="검토자",
+                           requested_by_email="rejudge@example.com"))
+        db.add(RejudgingItemRow(rejudging_item_id="item", rejudging_id="rejudge", submission_id="normal",
+                                judge_job_id="rejudge-job", original_result={}, candidate_result={}))
+        db.add(VerificationTrialRow(submission_id="verification", analysis_id="task", contest_id="event",
+                                    problem_id="problem", context_hash="hash", cache_key="hash", artifact_id="artifact",
+                                    testcase_count=1))
+        db.add(VerificationTaskRow(analysis_id="task", contest_id="event", problem_id="problem", goal="private goal",
+                                   created_by="verifier"))
+        for dispatch_id, job_id, lease_token in (
+            ("normal-dispatch", "normal-job", "live-lease"),
+            ("rejudge-dispatch", "rejudge-job", "live-lease"),
+            ("stale-dispatch", "normal-job", "old-lease"),
+        ):
+            db.add(CoreJudgeDispatchRow(dispatch_id=dispatch_id, job_id=job_id, lease_token=lease_token,
+                                        assignment={}, queue="normal"))
+
+    app = FastAPI()
+    app.include_router(core_admin.router, prefix="/api")
+    client = TestClient(app)
+    path = "/api/internal/core-admin/judge-actors"
+    request = {
+        "source_job_ids": [*(name + "-job" for name in submissions), "rejudge-job", "missing-job"],
+        "core_job_ids": ["normal-dispatch", "rejudge-dispatch", "stale-dispatch", "missing-dispatch"],
+    }
+    assert client.post(path, json=request).status_code == 401
+    assert client.post(path, headers=AUTH, json={"source_job_ids": ["job"] * 40, "core_job_ids": ["dispatch"]}).status_code == 422
+    assert client.post(path, headers=AUTH, json={**request, "email": "operator@example.com"}).status_code == 422
+    response = client.post(path, headers=AUTH, json=request)
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.json()["data"] == {
+        "source_jobs": {
+            "normal-job": {"kind": "person", "email": "member@example.com"},
+            "operator-job": {"kind": "person", "email": "operator@example.com"},
+            "preview-job": {"kind": "person", "email": "preview@example.com"},
+            "verification-job": {"kind": "person", "email": "verifier@example.com"},
+            "system-job": {"kind": "system"},
+            "rejudge-job": {"kind": "person", "email": "rejudge@example.com"},
+        },
+        "core_jobs": {
+            "normal-dispatch": {"kind": "person", "email": "member@example.com"},
+            "rejudge-dispatch": {"kind": "person", "email": "rejudge@example.com"},
+        },
+    }
     engine.dispose()

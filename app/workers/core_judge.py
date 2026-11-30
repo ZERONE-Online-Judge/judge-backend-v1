@@ -61,13 +61,18 @@ class JudgeClient:
         self.uploads = {}
         self.artifact_lock = Lock()
 
-    def request(self, method, path, payload=None, *, raw=False, content=None, length=None):
+    def request(self, method, path, payload=None, *, raw=False, content=None, length=None, source_job_id=None):
         if path == "/health":
             return self.http.get(self.base + path).is_success
+        headers = self.headers.copy()
+        if length is not None:
+            headers["Content-Length"] = str(length)
+        if source_job_id is not None:
+            headers["X-ZOJ-Source-Job-Id"] = source_job_id
         reply = self.http.request(
             method, self.base + "/judge/v1/contest" + path,
             json=payload, content=content,
-            headers=self.headers if length is None else {**self.headers, "Content-Length": str(length)},
+            headers=headers,
             timeout=httpx.Timeout(120 if content is not None or raw else 12, connect=4),
         )
         if reply.status_code == 404 and method in {"GET", "DELETE", "HEAD"}:
@@ -277,7 +282,7 @@ def send_assignment(node_id, secret, entry, client, original):
             forget(dispatch_id)
             return None
         return client.request("POST", "/jobs", {"id": dispatch_id, "assignment": assignment,
-                              "required_capabilities": capabilities, "queue": queue})
+                              "required_capabilities": capabilities, "queue": queue}, source_job_id=job_id)
     except ArtifactMissing:
         # Revalidate against Core on the next pass rather than reusing a stale
         # positive cache entry after garbage collection or a storage restart.
