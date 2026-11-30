@@ -7,7 +7,7 @@ from pydantic import BaseModel, EmailStr, Field
 from app.models import now_utc
 from app.settings import settings
 from app.services.authz import bearer_token
-from app.services.contest_credits import contest_staff_credits
+from app.services.contest_credits import contest_credit_assignments, contest_staff_credits
 from app.services.contest_visibility import contest_payload_for_view, visible_private_contest_ids, contest_has_ended
 from app.services import core_judge_status
 from app.services.errors import AppError, not_found
@@ -86,27 +86,30 @@ def contests(request: Request, response: Response):
 
 
 @router.get("/public/contests/{contest_id}")
-@request_database
 def contest_detail(contest_id: str, request: Request, response: Response):
+    data, assignments = _contest_detail_data(contest_id, request)
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Vary"] = "Authorization"
+    # Identity lookup does not keep a Contest DB connection checked out.
+    data["staff_credits"] = contest_staff_credits(assignments)
+    return ok(request, data)
+
+
+@request_database
+def _contest_detail_data(contest_id: str, request: Request):
     allowed_ids = visible_private_contest_ids(bearer_token(request))
     contest = store.get_public_contest(contest_id, allow_private=contest_id in allowed_ids)
     if not contest:
         raise not_found()
-    response.headers["Cache-Control"] = "private, no-store"
-    response.headers["Vary"] = "Authorization"
-    return ok(
-        request,
-        {
-            "contest": _contest_payload(contest, request),
-            "staff_credits": contest_staff_credits(contest),
-            "divisions": [division.model_dump(mode="json") for division in store.contest_divisions(contest_id)],
-            **({} if (
-                contest.hide_participation_counts_before_start
-                and not contest_has_ended(contest)
-                and now_utc() < contest.start_at
-            ) else store.contest_participation_counts(contest_id)),
-        },
-    )
+    return {
+        "contest": _contest_payload(contest, request),
+        "divisions": [division.model_dump(mode="json") for division in store.contest_divisions(contest_id)],
+        **({} if (
+            contest.hide_participation_counts_before_start
+            and not contest_has_ended(contest)
+            and now_utc() < contest.start_at
+        ) else store.contest_participation_counts(contest_id)),
+    }, contest_credit_assignments(contest)
 
 
 @router.get("/public/service-notices")

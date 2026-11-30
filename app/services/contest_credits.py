@@ -1,22 +1,29 @@
+from dataclasses import dataclass
+
 from app.models import Contest
 from app.services.contest_roles import ROLE_PERMISSIONS, title_for_scopes
 from app.services.contest_visibility import contest_has_ended
+from app.services.credit_handles import lookup
 from app.services.store import store
 
 
-def contest_staff_credits(contest: Contest) -> dict | None:
-    """Expose display names and public credit groups only when enabled."""
+@dataclass(frozen=True)
+class CreditAssignment:
+    name: str
+    email: str
+    leadership_role: str | None = None
+
+
+def contest_credit_assignments(contest: Contest) -> dict[str, list[CreditAssignment]]:
+    """Read the roster only when credits are enabled for this contest phase."""
     visible = (
         contest.show_staff_credits_after_end if contest_has_ended(contest)
         else contest.show_staff_credits_before_end
     )
     if not visible:
-        return None
+        return {}
 
-    leadership = []
-    operators = []
-    authors = []
-    reviewers = []
+    groups = {group: [] for group in ("leadership", "operators", "authors", "reviewers")}
     contest_id = contest.contest_id
     accounts = sorted(
         store.contest_operator_accounts(contest_id),
@@ -26,6 +33,7 @@ def contest_staff_credits(contest: Contest) -> dict | None:
         name = account.display_name.strip()
         if not name:
             continue
+        email = str(account.email).strip().lower()
         roles = ROLE_PERMISSIONS.keys() & account.contest_roles.get(contest_id, [])
         if not roles:
             # Older assignments can have scopes without a full role selection.
@@ -36,22 +44,35 @@ def contest_staff_credits(contest: Contest) -> dict | None:
             if fallback:
                 roles.add(fallback)
         if roles & {"owner", "master"}:
-            leadership.append({"name": name, "role": "owner" if "owner" in roles else "master"})
+            role = "owner" if "owner" in roles else "master"
+            groups["leadership"].append(CreditAssignment(name, email, role))
             continue
 
-        # The editor historically persists included roles as checked boxes.
-        # Credit the assignment separately from its inherited access.
+        assignment = CreditAssignment(name, email)
+        # Older operator forms saved the entire inherited chain for authors.
+        # Where author and reviewer are both explicitly stored without that
+        # chain, the member belongs to both groups.
+        inherited_review = {"problem_author", "problem_reviewer", "problems_viewer"} <= roles
         if "problem_author" in roles:
-            authors.append(name)
-            roles.discard("problem_reviewer")
-            roles.discard("problems_viewer")
-        elif "problem_reviewer" in roles:
-            reviewers.append(name)
-            roles.discard("problems_viewer")
-        if roles - {"problem_author", "problem_reviewer"}:
-            operators.append(name)
+            groups["authors"].append(assignment)
+        if "problem_reviewer" in roles and not inherited_review:
+            groups["reviewers"].append(assignment)
+        if roles and not roles & {"problem_author", "problem_reviewer"}:
+            groups["operators"].append(assignment)
 
-    if not (leadership or operators or authors or reviewers):
+    groups["leadership"].sort(key=lambda member: member.leadership_role != "owner")
+    return groups
+
+
+def contest_staff_credits(assignments: dict[str, list[CreditAssignment]]) -> dict | None:
+    if not any(assignments.values()):
         return None
-    leadership.sort(key=lambda member: member["role"] != "owner")
-    return {"leadership": leadership, "operators": operators, "authors": authors, "reviewers": reviewers}
+    handles = lookup.get([member.email for members in assignments.values() for member in members])
+    return {
+        group: [
+            {"name": member.name, "username": handles.get(member.email),
+             **({"role": member.leadership_role} if member.leadership_role else {})}
+            for member in members
+        ]
+        for group, members in assignments.items()
+    }

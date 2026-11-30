@@ -38,7 +38,7 @@ def _http():
     return httpx.Client(timeout=httpx.Timeout(5, connect=2), trust_env=False)
 
 
-def call(action: str, body: dict) -> dict:
+def call(action: str, body: dict, *, timeout: float | None = None) -> dict:
     if not _ACTION.fullmatch(action):
         raise ValueError("Unknown ZOJ SSO action")
     base = settings.sso_api_url.strip().rstrip("/")
@@ -55,6 +55,7 @@ def call(action: str, body: dict) -> dict:
             f"{base}/services/contest/{action}",
             headers={"Authorization": f"Bearer {secret}"},
             json=body,
+            **({"timeout": timeout} if timeout is not None else {}),
         )
     except httpx.HTTPError as error:
         raise AppError(503, "sso_unavailable", "ZOJ SSO에 연결할 수 없습니다.") from error

@@ -533,7 +533,7 @@ class ParticipantPreviewSessionRequest(BaseModel):
 
 @router.get("/auth/general/contests/{contest_id}/participant-preview")
 def participant_preview_options(contest_id: str, request: Request, response: Response):
-    from app.services.contest_credits import contest_staff_credits
+    from app.services.contest_credits import contest_credit_assignments, contest_staff_credits
     from app.services.participant_preview import get_preview_participant, preview_account
     require_staff(request)
     token = bearer_token(request)
@@ -550,7 +550,7 @@ def participant_preview_options(contest_id: str, request: Request, response: Res
         "divisions": [division.model_dump(mode="json") for division in store.contest_divisions(contest_id)],
         "is_preview": True,
         "selected_division_id": participant["division"].division_id if participant else None,
-        "staff_credits": contest_staff_credits(contest),
+        "staff_credits": contest_staff_credits(contest_credit_assignments(contest)),
     })
 
 

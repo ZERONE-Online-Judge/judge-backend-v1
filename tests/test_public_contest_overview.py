@@ -11,6 +11,7 @@ os.environ.setdefault("ALLOW_EMPTY_OTP", "true")
 
 from app.main import app
 from app.models import ContestResourceAccess, ContestStatus, ContestVisibility, now_utc
+from app.services import contest_credits
 from app.services.store import OPERATOR_TEST_TEAM_PREFIX, store
 from tests.contest_fixtures import set_contest_schedule
 
@@ -22,6 +23,10 @@ RESOURCE_PATHS = {
     "board": "/boards",
     "notice": "/notices",
 }
+
+
+def credit(name, username=None, **fields):
+    return {"name": name, "username": username, **fields}
 
 
 @pytest.fixture
@@ -91,7 +96,7 @@ def test_visible_overview_has_safe_registration_counts_without_participant_acces
     assert data["contest"]["overview"] == "Public contest description"
     assert data["contest"]["status"] == status.value
     assert len(data["divisions"]) == 2
-    assert data["staff_credits"]["operators"] == ["Preview staff"]
+    assert data["staff_credits"]["operators"] == [credit("Preview staff")]
     for confidential in [c["email"], c["team"].team_name, c["team"].participant_team_id, "Private member name", str(preview.email)]:
         assert confidential not in response.text
     assert response.headers["cache-control"] == "private, no-store"
@@ -107,13 +112,14 @@ def test_empty_visible_contest_has_zero_registration_counts():
     assert response.json()["data"]["staff_credits"] is None
 
 
-def test_staff_credits_show_all_independent_assignments_and_only_names(contest_context):
+def test_staff_credits_use_distinct_groups_and_registered_handles(contest_context, monkeypatch):
     c = contest_context
     cid = c["cid"]
     people = [
         ("A master", ["master"]),
         ("Operator and author", ["notices_manager", "problem_author", "problem_reviewer", "problems_viewer"]),
         ("Author only", ["problem_author", "problem_reviewer", "problems_viewer"]),
+        ("Both roles", ["problem_author", "problem_reviewer"]),
         ("Operator and reviewer", ["participants_manager", "problem_reviewer", "problems_viewer"]),
         ("Question viewer", ["problems_viewer"]),
     ]
@@ -121,49 +127,61 @@ def test_staff_credits_show_all_independent_assignments_and_only_names(contest_c
         store.upsert_contest_operator(cid, f"credit-{uuid4().hex}@zoj.com", name, roles)
         for name, roles in people
     ]
+    owner = next(account for account in store.contest_operator_accounts(cid) if account.display_name == "Owner")
+    registered = {str(owner.email): "owner.id", str(assigned[3].email): "both_roles",
+                  str(assigned[4].email): "reviewer.id", str(assigned[5].email): "viewer.id"}
+    monkeypatch.setattr(contest_credits.lookup, "get", lambda emails: {
+        email: registered[email] for email in emails if email in registered
+    })
     response = client.get(c["detail"])
     data = response.json()["data"]
     assert data["contest"]["show_staff_credits_before_end"] is True
     assert data["contest"]["show_staff_credits_after_end"] is True
     expected = {
-        "leadership": [{"name": "Owner", "role": "owner"}, {"name": "A master", "role": "master"}],
-        "operators": ["Operator and author", "Operator and reviewer", "Question viewer"],
-        "authors": ["Author only", "Operator and author"],
-        "reviewers": ["Operator and reviewer"],
+        "leadership": [credit("Owner", "owner.id", role="owner"), credit("A master", role="master")],
+        "operators": [credit("Question viewer", "viewer.id")],
+        "authors": [credit("Author only"), credit("Both roles", "both_roles"), credit("Operator and author")],
+        "reviewers": [credit("Both roles", "both_roles"), credit("Operator and reviewer", "reviewer.id")],
     }
     assert data["staff_credits"] == expected
     assert client.get(c["detail"], headers=participant_headers(c)).json()["data"]["staff_credits"] == expected
     preview_url = f"/api/auth/general/contests/{cid}/participant-preview"
     assert client.get(preview_url, headers=general_headers(str(assigned[0].email))).json()["data"]["staff_credits"] == expected
-    for account in assigned:
+    for account in [*assigned, owner]:
         assert str(account.email) not in response.text
         assert account.staff_account_id not in response.text
     listing = client.get("/api/public/contests").json()["data"]
     assert "staff_credits" not in next(item for item in listing if item["contest_id"] == cid)
 
 
-def test_staff_credit_switches_apply_independently_without_bypassing_contest_access(contest_context):
+def test_staff_credit_switches_apply_independently_without_bypassing_contest_access(contest_context, monkeypatch):
     c = contest_context
     cid = c["cid"]
     master = next(account for account in store.contest_operator_accounts(cid) if account.display_name == "Owner")
     headers = general_headers(str(master.email))
     settings_path = f"/api/operator/contests/{cid}/settings"
     reviewer = store.upsert_contest_operator(cid, f"reviewer-{uuid4().hex}@zoj.com", "Reviewer", ["problem_reviewer"])
+    lookups = []
+    monkeypatch.setattr(contest_credits.lookup, "get", lambda emails: lookups.append(emails) or {})
     changes = {"show_staff_credits_before_end": False, "show_staff_credits_after_end": True}
     assert client.patch(settings_path, headers=general_headers(str(reviewer.email)), json=changes).status_code == 403
     assert client.patch(settings_path, headers=headers, json=changes).status_code == 200
-    assert client.get(c["detail"]).json()["data"]["staff_credits"]["reviewers"] == ["Reviewer"]
+    credits = client.get(c["detail"]).json()["data"]["staff_credits"]
+    assert credits["reviewers"] == [credit("Reviewer")]
+    assert credits["operators"] == credits["authors"] == []
+    assert len(lookups) == 1
     now = now_utc()
     set_contest_schedule(cid, status=ContestStatus.OPEN, start_at=now + timedelta(days=1),
                          freeze_at=now + timedelta(days=1, hours=1), end_at=now + timedelta(days=1, hours=2))
     assert client.get(c["detail"]).json()["data"]["staff_credits"] is None
+    assert len(lookups) == 1
     assert client.patch(settings_path, headers=headers, json={
         "show_staff_credits_before_end": True, "show_staff_credits_after_end": False,
     }).status_code == 200
-    assert client.get(c["detail"]).json()["data"]["staff_credits"]["reviewers"] == ["Reviewer"]
+    assert client.get(c["detail"]).json()["data"]["staff_credits"]["reviewers"] == [credit("Reviewer")]
     set_contest_schedule(cid, status=ContestStatus.RUNNING, start_at=now - timedelta(hours=1),
                          freeze_at=now, end_at=now + timedelta(hours=1))
-    assert client.get(c["detail"]).json()["data"]["staff_credits"]["reviewers"] == ["Reviewer"]
+    assert client.get(c["detail"]).json()["data"]["staff_credits"]["reviewers"] == [credit("Reviewer")]
     set_contest_schedule(cid, status=ContestStatus.ENDED, start_at=now - timedelta(hours=3),
                          freeze_at=now - timedelta(hours=2), end_at=now - timedelta(hours=1))
     assert client.get(c["detail"]).json()["data"]["staff_credits"] is None
@@ -171,7 +189,8 @@ def test_staff_credit_switches_apply_independently_without_bypassing_contest_acc
         "show_staff_credits_after_end": True, "visibility_after_end": ContestVisibility.PRIVATE.value,
     }).status_code == 200
     assert client.get(c["detail"]).status_code == 404
-    assert client.get(c["detail"], headers=participant_headers(c)).json()["data"]["staff_credits"]["reviewers"] == ["Reviewer"]
+    assert len(lookups) == 3
+    assert client.get(c["detail"], headers=participant_headers(c)).json()["data"]["staff_credits"]["reviewers"] == [credit("Reviewer")]
 
 
 @pytest.mark.parametrize("status", [ContestStatus.DRAFT, ContestStatus.SCHEDULE_TBD, ContestStatus.SCHEDULED])
