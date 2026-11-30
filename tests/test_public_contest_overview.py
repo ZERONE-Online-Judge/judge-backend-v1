@@ -1,4 +1,5 @@
 """Anonymous contest overviews and independent post-contest resource policies."""
+import json
 import os
 from datetime import timedelta
 from uuid import uuid4
@@ -10,7 +11,9 @@ os.environ.setdefault("ENABLE_DEMO_SEED", "true")
 os.environ.setdefault("ALLOW_EMPTY_OTP", "true")
 
 from app.main import app
+from app.database import SessionLocal
 from app.models import ContestResourceAccess, ContestStatus, ContestVisibility, now_utc
+from app.orm_models import StaffAccountRow
 from app.services import contest_credits
 from app.services.store import OPERATOR_TEST_TEAM_PREFIX, store
 from tests.contest_fixtures import set_contest_schedule
@@ -112,7 +115,7 @@ def test_empty_visible_contest_has_zero_registration_counts():
     assert response.json()["data"]["staff_credits"] is None
 
 
-def test_staff_credits_use_distinct_groups_and_registered_handles(contest_context, monkeypatch):
+def test_staff_credits_use_only_the_roster_title_and_registered_handles(contest_context, monkeypatch):
     c = contest_context
     cid = c["cid"]
     people = [
@@ -122,11 +125,17 @@ def test_staff_credits_use_distinct_groups_and_registered_handles(contest_contex
         ("Both roles", ["problem_author", "problem_reviewer"]),
         ("Operator and reviewer", ["participants_manager", "problem_reviewer", "problems_viewer"]),
         ("Question viewer", ["problems_viewer"]),
+        ("Legacy reviewer", ["problems_viewer"]),
     ]
     assigned = [
         store.upsert_contest_operator(cid, f"credit-{uuid4().hex}@zoj.com", name, roles)
         for name, roles in people
     ]
+    # Older assignments contain scopes but no role list.
+    with SessionLocal.begin() as db:
+        row = db.get(StaffAccountRow, assigned[6].staff_account_id)
+        row.contest_roles = "{}"
+        row.contest_scopes = json.dumps({cid: ["contest.problem.test", "contest.notice.manage"]})
     owner = next(account for account in store.contest_operator_accounts(cid) if account.display_name == "Owner")
     registered = {str(owner.email): "owner.id", str(assigned[3].email): "both_roles",
                   str(assigned[4].email): "reviewer.id", str(assigned[5].email): "viewer.id"}
@@ -141,7 +150,7 @@ def test_staff_credits_use_distinct_groups_and_registered_handles(contest_contex
         "leadership": [credit("Owner", "owner.id", role="owner"), credit("A master", role="master")],
         "operators": [credit("Question viewer", "viewer.id")],
         "authors": [credit("Author only"), credit("Both roles", "both_roles"), credit("Operator and author")],
-        "reviewers": [credit("Both roles", "both_roles"), credit("Operator and reviewer", "reviewer.id")],
+        "reviewers": [credit("Legacy reviewer"), credit("Operator and reviewer", "reviewer.id")],
     }
     assert data["staff_credits"] == expected
     assert client.get(c["detail"], headers=participant_headers(c)).json()["data"]["staff_credits"] == expected

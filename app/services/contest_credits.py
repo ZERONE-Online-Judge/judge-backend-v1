@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 from app.models import Contest
-from app.services.contest_roles import ROLE_PERMISSIONS, title_for_scopes
+from app.services.contest_roles import title_for_roles, title_for_scopes
 from app.services.contest_visibility import contest_has_ended
 from app.services.credit_handles import lookup
 from app.services.store import store
@@ -12,6 +12,15 @@ class CreditAssignment:
     name: str
     email: str
     leadership_role: str | None = None
+
+
+CREDIT_GROUPS = {
+    "총괄": ("leadership", "owner"),
+    "마스터": ("leadership", "master"),
+    "운영진": ("operators", None),
+    "출제진": ("authors", None),
+    "검수진": ("reviewers", None),
+}
 
 
 def contest_credit_assignments(contest: Contest) -> dict[str, list[CreditAssignment]]:
@@ -33,32 +42,15 @@ def contest_credit_assignments(contest: Contest) -> dict[str, list[CreditAssignm
         name = account.display_name.strip()
         if not name:
             continue
-        email = str(account.email).strip().lower()
-        roles = ROLE_PERMISSIONS.keys() & account.contest_roles.get(contest_id, [])
-        if not roles:
-            # Older assignments can have scopes without a full role selection.
-            fallback = {
-                "총괄": "owner", "마스터": "master", "출제진": "problem_author",
-                "검수진": "problem_reviewer", "운영진": "problems_viewer",
-            }.get(title_for_scopes(account.contest_scopes.get(contest_id, [])))
-            if fallback:
-                roles.add(fallback)
-        if roles & {"owner", "master"}:
-            role = "owner" if "owner" in roles else "master"
-            groups["leadership"].append(CreditAssignment(name, email, role))
+        roles = account.contest_roles.get(contest_id, [])
+        scopes = account.contest_scopes.get(contest_id, [])
+        title = title_for_roles(roles) if roles else title_for_scopes(scopes)
+        group = CREDIT_GROUPS.get(title)
+        if group is None:
             continue
-
-        assignment = CreditAssignment(name, email)
-        # Older operator forms saved the entire inherited chain for authors.
-        # Where author and reviewer are both explicitly stored without that
-        # chain, the member belongs to both groups.
-        inherited_review = {"problem_author", "problem_reviewer", "problems_viewer"} <= roles
-        if "problem_author" in roles:
-            groups["authors"].append(assignment)
-        if "problem_reviewer" in roles and not inherited_review:
-            groups["reviewers"].append(assignment)
-        if roles and not roles & {"problem_author", "problem_reviewer"}:
-            groups["operators"].append(assignment)
+        group_name, role = group
+        email = str(account.email).strip().lower()
+        groups[group_name].append(CreditAssignment(name, email, role))
 
     groups["leadership"].sort(key=lambda member: member.leadership_role != "owner")
     return groups
