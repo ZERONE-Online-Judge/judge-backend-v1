@@ -127,3 +127,99 @@ def test_contest_core_scores_testcases_and_preserves_staged_rejudge(context, bri
     assert rejudging.detail(store, context.cid, batch["rejudging_id"])["status"] == "ready"
     rejudging.decide(store, context.cid, batch["rejudging_id"], "apply", ACTOR)
     assert store.get_submission(sid).score == 100
+
+
+def test_core_claim_only_persists_references_and_warms_once(context, bridge, monkeypatch):
+    fake, client = bridge
+    monkeypatch.setattr(settings, "judge_claim_inline_testcase_max_bytes", 2 * 1024 * 1024)
+    for team in (1, 2):
+        create(context, team=team, claim=False)
+    node = relay.register(SECRET)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("storage consulted while claiming a Core job")
+
+    with monkeypatch.context() as storage_guard:
+        for name in ("read_bytes", "size_bytes", "internal_presigned_get_url", "open_reader"):
+            storage_guard.setattr(relay.object_storage, name, unexpected)
+        relay.persist_claims(node, SECRET, 4)
+
+    entries = relay.pending()
+    assert len(entries) == 2
+    for entry in entries:
+        relay.reconcile(node, SECRET, entry, client)
+        job = fake.assignments[entry.dispatch_id]["assignment"]
+        assert "bundle_storage_key" not in job and "bundle_url" not in job
+        assert all("input_text" not in case and "output_text" not in case for case in job["testcases"])
+    assert len(fake.artifacts) == 2
+    [(warm_id, contest_id, problem_id, attempts, key)] = store.claim_bundle_warm_jobs()
+    assert (contest_id, problem_id, attempts) == (context.cid, context.pid, 1)
+    assert store.warm_problem_judge_bundle(contest_id, problem_id, expected_key=key + ".old") is None
+    assert store.warm_problem_judge_bundle(contest_id, problem_id, expected_key=key) == key
+    store.complete_bundle_warm_job(warm_id)
+
+    create(context, claim=False)
+    relay.persist_claims(node, SECRET, 4)
+    entry = next(entry for entry in relay.pending() if entry not in entries)
+    relay.reconcile(node, SECRET, entry, client)
+    bundled = fake.assignments[entry.dispatch_id]["assignment"]
+    assert bundled["bundle_url"].startswith("artifact://")
+    assert all("input_url" not in case and "output_url" not in case for case in bundled["testcases"])
+    assert not store.claim_bundle_warm_jobs()
+
+
+def test_core_repairs_evicted_artifacts(context, bridge):
+    fake, client = bridge
+    create(context, claim=False)
+    node = relay.register(SECRET)
+    relay.persist_claims(node, SECRET, 4)
+    [entry] = relay.pending()
+    request = client.request
+    posts = 0
+
+    def submit(method, path, payload=None, **kwargs):
+        nonlocal posts
+        if method == "POST" and path == "/jobs":
+            posts += 1
+            if posts == 1:
+                fake.artifacts.clear()
+                raise relay.ArtifactMissing("expired", request=httpx.Request("POST", "http://judge.test/jobs"),
+                                            response=httpx.Response(409))
+        return request(method, path, payload, **kwargs)
+
+    client.request = submit
+    relay.reconcile(node, SECRET, entry, client)
+    assert not fake.jobs
+    relay.reconcile(node, SECRET, entry, client)
+    assert posts == 2 and len(fake.artifacts) == 2
+    assert fake.jobs[entry.dispatch_id]["status"] == "waiting"
+
+
+def test_core_concurrent_upload_shares_one_read(bridge, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
+    from io import BytesIO
+    from threading import Event
+
+    fake, client = bridge
+    fetching = Event()
+    release = Event()
+    opened = []
+
+    @contextmanager
+    def open_reader(key):
+        opened.append(key)
+        fetching.set()
+        assert release.wait(5)
+        yield BytesIO(b"same artifact")
+
+    monkeypatch.setattr(relay.object_storage, "open_reader", open_reader)
+    checksum = hashlib.sha256(b"same artifact").hexdigest()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(client.upload, "first/key", checksum)
+        assert fetching.wait(5)
+        second = pool.submit(client.upload, "second/key", checksum)
+        release.set()
+        assert first.result(timeout=5) == second.result(timeout=5) == "artifact://" + checksum
+    assert opened == ["first/key"]
+    assert list(fake.artifacts) == [checksum]

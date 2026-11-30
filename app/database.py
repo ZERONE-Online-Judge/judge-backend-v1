@@ -125,6 +125,10 @@ def create_schema() -> None:
     if settings.database_url.startswith("sqlite"):
         with engine.begin() as connection:
             inspector = inspect(connection)
+            warm_columns = {column["name"] for column in inspector.get_columns("bundle_warm_queue")}
+            if "bundle_storage_key" not in warm_columns:
+                connection.execute(text("ALTER TABLE bundle_warm_queue ADD COLUMN bundle_storage_key VARCHAR(512)"))
+                connection.execute(text("CREATE UNIQUE INDEX ix_bundle_warm_version ON bundle_warm_queue (bundle_storage_key)"))
             contest_columns = {column["name"] for column in inspector.get_columns("contests")}
             if "overview_format" not in contest_columns:
                 connection.execute(text("ALTER TABLE contests ADD COLUMN overview_format VARCHAR(16) NOT NULL DEFAULT 'markdown'"))

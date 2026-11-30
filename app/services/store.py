@@ -5737,6 +5737,36 @@ class DbStore:
             db.add(BundleWarmQueueItemRow(contest_id=contest_id, problem_id=problem_id))
             db.commit()
 
+    def enqueue_missing_bundle(self, contest_id: str, problem_id: str, storage_key: str) -> None:
+        with self._session() as db:
+            existing = db.scalar(
+                select(BundleWarmQueueItemRow)
+                .where(BundleWarmQueueItemRow.bundle_storage_key == storage_key)
+                .with_for_update()
+            )
+            if existing:
+                # A successful object may have been removed later. Brief
+                # negative storage probes must not cause repeated builds.
+                if (existing.status == "succeeded" and existing.completed_at
+                        and _aware(existing.completed_at) < now_utc() - timedelta(minutes=1)):
+                    existing.status = "pending"
+                    existing.attempts = 0
+                    existing.started_at = existing.completed_at = None
+                    db.commit()
+                return
+            db.add(BundleWarmQueueItemRow(
+                contest_id=contest_id, problem_id=problem_id, bundle_storage_key=storage_key,
+            ))
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                # Another preparation request reserved this exact version.
+                if not db.scalar(select(BundleWarmQueueItemRow.bundle_warm_queue_id).where(
+                    BundleWarmQueueItemRow.bundle_storage_key == storage_key,
+                )):
+                    raise
+
     def create_otp(self, contest_id: str, email: str) -> str:
         if is_internal_mail_recipient(email):
             raise ValueError("team member not registered")
@@ -5924,7 +5954,7 @@ class DbStore:
         job.status = JudgeJobStatus.FAILED.value
         job.assigned_node_id = job.lease_token = job.leased_at = None
 
-    def claim_jobs(self, node_id: str, node_secret: str, max_count: int) -> list[dict] | None:
+    def claim_jobs(self, node_id: str, node_secret: str, max_count: int, *, core_references: bool = False) -> list[dict] | None:
         with self._session() as db:
             node = db.scalar(select(JudgeNodeRow).where(JudgeNodeRow.judge_node_id == node_id).with_for_update())
             if not node:
@@ -5975,7 +6005,7 @@ class DbStore:
                     if submission:
                         rejudging_item = rejudging.item_for_job(db, row.judge_job_id)
                         if rejudging_item:
-                            payload = rejudging.claim_payload(db, row, submission, rejudging_item)
+                            payload = rejudging.claim_payload(db, row, submission, rejudging_item, core_references=core_references)
                             if not payload.get("testcases"):
                                 self._finish_unready_judge_job(db, row, submission, rejudging_item)
                                 continue
@@ -6024,7 +6054,7 @@ class DbStore:
                                         break
                                 if role:
                                     package_role_assets.append((role, asset))
-                        bundle_url = None
+                        bundle_url = bundle_key = None
                         bundle_available = False
                         if problem and active_set and not trial_subset:
                             bundle_key = self._judge_bundle_key(
@@ -6034,16 +6064,17 @@ class DbStore:
                                 testcase_rows,
                                 package_assets,
                             )
-                            bundle_available = object_storage.size_bytes(bundle_key) is not None
+                            bundle_available = not core_references and object_storage.size_bytes(bundle_key) is not None
                             if bundle_available:
                                 bundle_url = object_storage.internal_presigned_get_url(bundle_key)
                         testcases = []
                         if active_set:
                             for case in testcase_rows:
                                 item = _testcase(case).model_dump(mode="json")
-                                item["input_url"] = object_storage.internal_presigned_get_url(case.input_storage_key)
-                                item["output_url"] = object_storage.internal_presigned_get_url(case.output_storage_key)
-                                if not bundle_available:
+                                if not core_references:
+                                    item["input_url"] = object_storage.internal_presigned_get_url(case.input_storage_key)
+                                    item["output_url"] = object_storage.internal_presigned_get_url(case.output_storage_key)
+                                if not core_references and not bundle_available:
                                     input_text = None
                                     output_text = None
                                     inline_limit = max(0, settings.judge_claim_inline_testcase_max_bytes)
@@ -6068,7 +6099,7 @@ class DbStore:
                             {
                                 **_asset(asset).model_dump(mode="json"),
                                 "role": role,
-                                "url": object_storage.internal_presigned_get_url(asset.storage_key),
+                                **({} if core_references else {"url": object_storage.internal_presigned_get_url(asset.storage_key)}),
                             }
                             for role, asset in package_role_assets
                         ]
@@ -6111,7 +6142,7 @@ class DbStore:
                                 "testcase_set": _testcase_set(active_set).model_dump(mode="json") if active_set else None,
                                 "testcases": testcases,
                                 "package_files": package_files,
-                                "bundle_url": bundle_url,
+                                **({"bundle_storage_key": bundle_key} if core_references else {"bundle_url": bundle_url}),
                                 **({"collect_all_results": True} if collect_all else {}),
                             }
                         )
@@ -6175,11 +6206,8 @@ class DbStore:
         bundle_key = self._judge_bundle_key(contest_id, problem, testcase_set.testcase_set_id, testcase_rows, package_assets)
         version_hash = bundle_key.rsplit("-", 1)[-1].replace(".json.gz", "")
 
-        try:
-            object_storage.read_bytes(bundle_key)
+        if object_storage.size_bytes(bundle_key) is not None:
             return bundle_key
-        except Exception:
-            pass
 
         bundle = {
             "version_hash": version_hash,
@@ -6231,9 +6259,11 @@ class DbStore:
         object_storage.write_bytes(bundle_key, compressed, "application/gzip")
         return bundle_key
 
-    def warm_problem_judge_bundle(self, contest_id: str, problem_id: str) -> str | None:
+    def warm_problem_judge_bundle(
+        self, contest_id: str, problem_id: str, *, expected_key: str | None = None,
+    ) -> str | None:
         with self._session() as db:
-            problem = db.get(ProblemRow, problem_id)
+            problem = db.scalar(select(ProblemRow).where(ProblemRow.problem_id == problem_id).with_for_update())
             if not problem or problem.contest_id != contest_id:
                 return None
             active_set = db.scalar(
@@ -6254,7 +6284,11 @@ class DbStore:
                 .where(ProblemAssetRow.problem_id == problem.problem_id, ProblemAssetRow.storage_key.contains("/package-files/"))
                 .order_by(ProblemAssetRow.created_at)
             ).all()
-            return self._ensure_problem_judge_bundle(contest_id, problem, active_set, testcase_rows, package_assets)
+            if expected_key and self._judge_bundle_key(
+                contest_id, problem, active_set.testcase_set_id, testcase_rows, package_assets,
+            ) != expected_key:
+                return None
+        return self._ensure_problem_judge_bundle(contest_id, problem, active_set, testcase_rows, package_assets)
 
     def problem_judge_bundle_status(self, contest_id: str, problem_id: str) -> dict:
         with self._session() as db:
@@ -6324,21 +6358,22 @@ class DbStore:
                 "queue": queue,
             }
 
-    def claim_bundle_warm_jobs(self, limit: int = 10) -> list[tuple[str, str, str, int]]:
+    def claim_bundle_warm_jobs(self, limit: int = 10) -> list[tuple[str, str, str, int, str | None]]:
         with self._session() as db:
             rows = db.scalars(
                 select(BundleWarmQueueItemRow)
                 .where(BundleWarmQueueItemRow.status == "pending")
                 .order_by(BundleWarmQueueItemRow.created_at)
                 .limit(limit)
+                .with_for_update(skip_locked=True)
             ).all()
-            claimed: list[tuple[str, str, str, int]] = []
+            claimed: list[tuple[str, str, str, int, str | None]] = []
             for row in rows:
                 row.status = "running"
                 row.started_at = now_utc()
                 row.attempts = (row.attempts or 0) + 1
                 row.last_error = None
-                claimed.append((row.bundle_warm_queue_id, row.contest_id, row.problem_id, row.attempts))
+                claimed.append((row.bundle_warm_queue_id, row.contest_id, row.problem_id, row.attempts, row.bundle_storage_key))
             db.commit()
             return claimed
 

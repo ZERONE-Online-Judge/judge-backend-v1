@@ -564,10 +564,12 @@ class MailQueueItemRow(Base):
 
 class BundleWarmQueueItemRow(Base):
     __tablename__ = "bundle_warm_queue"
+    __table_args__ = (Index("ix_bundle_warm_version", "bundle_storage_key", unique=True),)
 
     bundle_warm_queue_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     contest_id: Mapped[str] = mapped_column(String(36), index=True)
     problem_id: Mapped[str] = mapped_column(String(36), index=True)
+    bundle_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)

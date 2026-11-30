@@ -222,19 +222,20 @@ def _create(store, cid, *, submission_id=None, problem_id=None, team_id=None, la
         return batch_summary(db, batch)
 
 
-def claim_payload(db, job, submission, item):
-    """Generate fresh signed URLs from the immutable manifest, not today's tests."""
+def claim_payload(db, job, submission, item, *, core_references=False):
+    """Use the immutable manifest for references or fresh direct-agent URLs."""
     batch = db.get(Batch, item.rejudging_id)
     context = deepcopy(batch.judge_context)
-    bundle_key = context.pop("bundle_storage_key", None)
-    bundle_url = object_storage.internal_presigned_get_url(bundle_key) if (
-        bundle_key and object_storage.size_bytes(bundle_key) is not None
-    ) else None
-    for case in context["testcases"]:
-        case["input_url"] = object_storage.internal_presigned_get_url(case["input_storage_key"])
-        case["output_url"] = object_storage.internal_presigned_get_url(case["output_storage_key"])
-    for asset in context["package_files"]:
-        asset["url"] = object_storage.internal_presigned_get_url(asset["storage_key"])
+    if not core_references:
+        bundle_key = context.pop("bundle_storage_key", None)
+        context["bundle_url"] = object_storage.internal_presigned_get_url(bundle_key) if (
+            bundle_key and object_storage.size_bytes(bundle_key) is not None
+        ) else None
+        for case in context["testcases"]:
+            case["input_url"] = object_storage.internal_presigned_get_url(case["input_storage_key"])
+            case["output_url"] = object_storage.internal_presigned_get_url(case["output_storage_key"])
+        for asset in context["package_files"]:
+            asset["url"] = object_storage.internal_presigned_get_url(asset["storage_key"])
     item.candidate_result = {"scoring_mode": submission.scoring_mode or "icpc",
         "score": None, "max_score": submission.max_score, "subtask_results": [],
         "scoring_snapshot": {}, "scoring_evidence": [],
@@ -249,7 +250,7 @@ def claim_payload(db, job, submission, item):
     from app.services.store import _job
     return {**_job(job).model_dump(mode="json"), "lease_token": job.lease_token,
         "submission": candidate_submission(submission, item).model_dump(mode="json"),
-        **context, "bundle_url": bundle_url}
+        **context}
 
 
 def candidate_submission(submission, item):

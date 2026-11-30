@@ -6,13 +6,16 @@ import ssl
 import tempfile
 import time
 from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
+from itertools import islice
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from urllib.parse import unquote, urlsplit
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import case, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.language_limits import agent_problem
 from app.models import JUDGE_FINAL_STATUSES, JudgeJobStatus, SubmissionStatus, now_utc
@@ -29,11 +32,18 @@ NODE = core_judge_status.RELAY_NODE_NAME
 CAPABILITIES = ["judge-zoj-runtime-v1", "judge-icpc-languages-v1", editor_judging.FULL_VERIFICATION,
                 editor_judging.SUBTASKS, verification_execution.CAPABILITY]
 CHUNK_BYTES = 1024 * 1024
+PREPARATION_WORKERS = 2
+ARTIFACT_CACHE_SECONDS = 30
+ARTIFACT_CACHE_SIZE = 4096
 SYSTEM_ERROR = {"final_status": "system_error", "judge_message": "공용 채점 실행을 완료하지 못했습니다."}
 
 
 class DispatchRejected(ValueError):
     """The assignment cannot be judged with the original immutable input."""
+
+
+class ArtifactMissing(httpx.HTTPStatusError):
+    """Core retired an artifact between preparation and job creation."""
 
 
 def _tls_verification() -> ssl.SSLContext | bool:
@@ -47,7 +57,9 @@ class JudgeClient:
         self.http = http
         self.base = settings.core_judge_api_url.rstrip("/")
         self.headers = {"Authorization": f"Bearer {settings.core_judge_token.get_secret_value()}"}
-        self.bundle_hashes = OrderedDict()
+        self.artifacts = OrderedDict()
+        self.uploads = {}
+        self.artifact_lock = Lock()
 
     def request(self, method, path, payload=None, *, raw=False, content=None, length=None):
         if path == "/health":
@@ -65,7 +77,9 @@ class JudgeClient:
                 code = reply.json().get("error", {}).get("code")
             except (ValueError, AttributeError):
                 code = None
-            if reply.status_code in {400, 409, 413, 422} and code != "artifact_missing":
+            if reply.status_code == 409 and code == "artifact_missing":
+                raise ArtifactMissing("Core Judge artifact is missing", request=reply.request, response=reply)
+            if reply.status_code in {400, 409, 413, 422}:
                 raise DispatchRejected("Core Judge rejected the immutable assignment")
             raise httpx.HTTPStatusError("Core Judge is temporarily unavailable", request=reply.request, response=reply)
         if method == "HEAD":
@@ -73,10 +87,41 @@ class JudgeClient:
         body = reply.json()
         return body if raw else body["data"]
 
+    def forget_artifacts(self):
+        with self.artifact_lock:
+            self.artifacts.clear()
+
     def upload(self, key, expected_hash=None):
-        expected_hash = expected_hash or self.bundle_hashes.get(key)
-        if expected_hash and self.request("HEAD", "/artifacts/" + expected_hash):
-            return "artifact://" + expected_hash
+        identity = expected_hash or key
+        with self.artifact_lock:
+            cached = self.artifacts.get(identity)
+            if cached and cached[0] > time.monotonic():
+                self.artifacts.move_to_end(identity)
+                return "artifact://" + cached[1]
+            pending = self.uploads.get(identity)
+            if pending is None:
+                self.uploads[identity] = Future()
+        if pending is not None:
+            return "artifact://" + pending.result()
+
+        try:
+            checksum = self._upload(key, expected_hash, cached[1] if cached else None)
+            with self.artifact_lock:
+                self.artifacts[identity] = (time.monotonic() + ARTIFACT_CACHE_SECONDS, checksum)
+                self.artifacts.move_to_end(identity)
+                if len(self.artifacts) > ARTIFACT_CACHE_SIZE:
+                    self.artifacts.popitem(last=False)
+                self.uploads.pop(identity).set_result(checksum)
+        except BaseException as error:
+            with self.artifact_lock:
+                self.uploads.pop(identity).set_exception(error)
+            raise
+        return "artifact://" + checksum
+
+    def _upload(self, key, expected_hash, cached_hash):
+        known_hash = expected_hash or cached_hash
+        if known_hash and self.request("HEAD", "/artifacts/" + known_hash):
+            return known_hash
         digest = hashlib.sha256()
         with object_storage.open_reader(key) as source, tempfile.SpooledTemporaryFile(max_size=CHUNK_BYTES) as copy:
             while data := source.read(CHUNK_BYTES):
@@ -88,11 +133,7 @@ class JudgeClient:
             length = copy.tell()
             copy.seek(0)
             self.request("PUT", "/artifacts/" + checksum, content=iter(lambda: copy.read(CHUNK_BYTES), b""), length=length)
-        self.bundle_hashes[key] = checksum
-        self.bundle_hashes.move_to_end(key)
-        if len(self.bundle_hashes) > 256:
-            self.bundle_hashes.popitem(last=False)
-        return "artifact://" + checksum
+        return checksum
 
 
 def register(secret):
@@ -104,7 +145,7 @@ def register(secret):
 
 
 def persist_claims(node_id, secret, slots):
-    for claimed in store.claim_jobs(node_id, secret, slots) or []:
+    for claimed in store.claim_jobs(node_id, secret, slots, core_references=True) or []:
         job_id = claimed["judge_job_id"]
         lease = claimed["lease_token"]
         assignment = {key: value for key, value in claimed.items() if key not in {"judge_job_id", "lease_token"}}
@@ -124,7 +165,9 @@ def persist_claims(node_id, secret, slots):
 def pending():
     with store._session() as db:
         rows = db.execute(select(CoreJudgeDispatchRow.job_id, CoreJudgeDispatchRow.dispatch_id, CoreJudgeDispatchRow.lease_token,
-                                 CoreJudgeDispatchRow.queue).order_by(CoreJudgeDispatchRow.created_at)).all()
+                                 CoreJudgeDispatchRow.queue).order_by(
+                                     case((CoreJudgeDispatchRow.queue == "normal", 0), else_=1),
+                                     CoreJudgeDispatchRow.created_at)).all()
         return list(rows)
 
 
@@ -179,9 +222,17 @@ def bundle_key(url):
     return key if key.startswith("contests/") and "/judge-bundles/" in key else None
 
 
-def materialize(assignment, client):
+def materialize(assignment, client, *, warm_missing=False):
     job = deepcopy(assignment)
-    key = bundle_key(job.pop("bundle_url", None))
+    key = job.pop("bundle_storage_key", None)
+    legacy_key = bundle_key(job.pop("bundle_url", None))
+    if not key or object_storage.size_bytes(key) is None:
+        if key and warm_missing:
+            try:
+                store.enqueue_missing_bundle(job["contest_id"], job["problem"]["problem_id"], key)
+            except SQLAlchemyError:
+                LOGGER.exception("Could not queue Contest bundle regeneration")
+        key = legacy_key
     cases = job.get("testcases", [])
     bundled = bool(key and any(not isinstance(case.get("input_text"), str) or not isinstance(case.get("output_text"), str) for case in cases))
     if bundled:
@@ -208,34 +259,62 @@ def apply_result(job_id, secret, lease, evidence):
                                      testcase_results=evidence.get("testcase_results"))
 
 
-def reconcile(node_id, secret, entry, client):
+def send_assignment(node_id, secret, entry, client, original):
+    job_id, dispatch_id, lease, queue = entry
+    try:
+        assignment = materialize(original, client, warm_missing=queue == "normal")
+        capabilities = []
+        if assignment.get("submission", {}).get("language") in {"python311", "python313", "pypy3", "kotlin"}:
+            capabilities.append("judge-zoj-runtime-v1")
+        if assignment.get("scoring_mode") == "ioi":
+            capabilities.append(editor_judging.SUBTASKS)
+        elif assignment.get("collect_all_results"):
+            capabilities.append(verification_execution.CAPABILITY)
+        if not owns(job_id, node_id, lease):
+            forget(dispatch_id)
+            return None
+        return client.request("POST", "/jobs", {"id": dispatch_id, "assignment": assignment,
+                              "required_capabilities": capabilities, "queue": queue})
+    except ArtifactMissing:
+        # Revalidate against Core on the next pass rather than reusing a stale
+        # positive cache entry after garbage collection or a storage restart.
+        client.forget_artifacts()
+        return None
+    except DispatchRejected:
+        LOGGER.warning("Core Judge could not validate Contest dispatch %s", job_id)
+        apply_result(job_id, secret, lease, SYSTEM_ERROR)
+        forget(dispatch_id)
+        return None
+
+
+def send_preparation_batch(node_id, secret, batch, client):
+    for entry, assignment in batch:
+        send_assignment(node_id, secret, entry, client, assignment)
+
+
+def reconcile(node_id, secret, entry, client, prepare=None):
     job_id, dispatch_id, lease, queue = entry
     path = "/jobs/" + dispatch_id
     if not owns(job_id, node_id, lease):
         client.request("DELETE", path)
         forget(dispatch_id)
         return
-    with store._session() as db:
-        row = db.get(CoreJudgeDispatchRow, dispatch_id)
-        if not row:
-            return
-        original = row.assignment
     try:
         result = client.request("GET", path)
+        original = None
+        if result is None or result["status"] in {"preparing", "judging"}:
+            with store._session() as db:
+                row = db.get(CoreJudgeDispatchRow, dispatch_id)
+                if not row:
+                    return
+                original = row.assignment
         if result is None:
-            assignment = materialize(original, client)
-            capabilities = []
-            if assignment.get("submission", {}).get("language") in {"python311", "python313", "pypy3", "kotlin"}:
-                capabilities.append("judge-zoj-runtime-v1")
-            if assignment.get("scoring_mode") == "ioi":
-                capabilities.append(editor_judging.SUBTASKS)
-            elif assignment.get("collect_all_results"):
-                capabilities.append(verification_execution.CAPABILITY)
-            if not owns(job_id, node_id, lease):
-                forget(dispatch_id)
+            if prepare is not None:
+                prepare(entry, original)
                 return
-            result = client.request("POST", "/jobs", {"id": dispatch_id, "assignment": assignment,
-                                    "required_capabilities": capabilities, "queue": queue})
+            result = send_assignment(node_id, secret, entry, client, original)
+            if result is None:
+                return
         status = result["status"]
         if status in {"completed", "failed", "cancelled"}:
             evidence = result.get("result")
@@ -266,9 +345,20 @@ def main():
     keeper = Thread(target=renew_all, args=(secret, stop), daemon=True)
     keeper.start()
     try:
-        with httpx.Client(verify=verify, timeout=httpx.Timeout(12, connect=4), trust_env=False, follow_redirects=False) as http:
+        with (
+            httpx.Client(verify=verify, timeout=httpx.Timeout(12, connect=4), trust_env=False, follow_redirects=False) as http,
+            ThreadPoolExecutor(max_workers=PREPARATION_WORKERS, thread_name_prefix="contest-artifacts") as preparers,
+        ):
             client = JudgeClient(http)
+            preparing = {}
             next_status_poll = 0.0
+
+            def prepare(entry, assignment):
+                version = assignment.get("bundle_storage_key") or bundle_key(assignment.get("bundle_url"))
+                group = version or entry.dispatch_id
+                if group not in preparing:
+                    waiting.setdefault(group, []).append((entry, assignment))
+
             while True:
                 if settings.redis_url and time.monotonic() >= next_status_poll:
                     next_status_poll = time.monotonic() + 5
@@ -279,11 +369,26 @@ def main():
                         # Keep relaying jobs even when no fresh status can be cached.
                         pass
                 try:
+                    for group, (future, _) in list(preparing.items()):
+                        if future.done():
+                            preparing.pop(group)
+                            try:
+                                future.result()
+                            except Exception:
+                                LOGGER.exception("Contest artifact preparation will be retried")
+                    waiting = {}
+                    in_flight = {dispatch_id for _, batch_ids in preparing.values() for dispatch_id in batch_ids}
                     for entry in pending():
+                        if entry.dispatch_id in in_flight:
+                            continue
                         try:
-                            reconcile(node_id, secret, entry, client)
+                            reconcile(node_id, secret, entry, client, prepare=prepare)
                         except (ValueError, KeyError, OSError) as error:
                             LOGGER.warning("Core Judge dispatch %s will be retried (%s)", entry[0], type(error).__name__)
+                    available = PREPARATION_WORKERS - len(preparing)
+                    for group, batch in islice(waiting.items(), available):
+                        future = preparers.submit(send_preparation_batch, node_id, secret, batch, client)
+                        preparing[group] = (future, {entry.dispatch_id for entry, _ in batch})
                     free = max(0, settings.core_judge_window - len(pending()))
                     store.update_node_heartbeat(node_id, secret, settings.core_judge_window, free,
                                                 settings.core_judge_window - free, "core-bridge")
