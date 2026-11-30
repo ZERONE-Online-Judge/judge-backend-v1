@@ -6,6 +6,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, select
 
 from app.database import SessionLocal
@@ -15,6 +16,7 @@ from app.orm_models import (
     RejudgingRow, SubmissionRow, TeamMemberRow,
 )
 from app.settings import settings
+from app.services.core_user_context import contest_context, user_summaries
 
 
 bearer = HTTPBearer(auto_error=False)
@@ -34,6 +36,24 @@ router = APIRouter(
     prefix="/internal/core-admin", include_in_schema=False,
     dependencies=[Depends(require_core_admin)],
 )
+
+
+class UserContextRequest(BaseModel):
+    emails: list[EmailStr] = Field(min_length=1, max_length=50)
+    detail: bool = False
+
+
+@router.post("/user-context")
+def user_context(payload: UserContextRequest, response: Response):
+    emails = list(dict.fromkeys(email.lower() for email in payload.emails))
+    if payload.detail and len(emails) != 1:
+        raise HTTPException(422, "A single account is required for details")
+    users = user_summaries(emails)
+    if payload.detail:
+        email = emails[0]
+        users[email].update(contest_context(email))
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"data": users}
 
 
 def grouped(db, column, *conditions):

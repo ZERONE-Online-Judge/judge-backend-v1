@@ -162,14 +162,16 @@ def list_users(q: str, password: str, limit: int, offset: int, sort: str = "emai
         return [summaries[email] for email in emails], total
 
 
-def user_detail(email: str):
+def user_detail(email: str, *, require_roster: bool = True):
     email = email.strip().lower()
     with SessionLocal() as db:
-        query, sources = _directory()
-        if db.scalar(query.where(sources.c.email == email).limit(1)) is None:
-            raise not_found()
+        if require_roster:
+            query, sources = _directory()
+            if db.scalar(query.where(sources.c.email == email).limit(1)) is None:
+                raise not_found()
         user = _summaries(db, [email])[email]
-        user["sessions"] = active_user_sessions(db, email)
+        if require_roster:
+            user["sessions"] = active_user_sessions(db, email)
         memberships = list(db.execute(_members().where(func.lower(TeamMemberRow.email) == email).order_by(ContestRow.start_at.desc(), ContestRow.contest_id)))
         member_ids = [member.team_member_id for member, *_ in memberships]
         counts = {}
@@ -196,7 +198,7 @@ def user_detail(email: str):
             scopes, roles = json.loads(staff.contest_scopes or "{}"), json.loads(staff.contest_roles or "{}")
             # Service-wide master access does not imply contest participation.
             ids = [cid for cid, permissions in scopes.items() if permissions]
-            for contest in db.scalars(select(ContestRow).where(ContestRow.contest_id.in_(ids)).order_by(ContestRow.start_at.desc(), ContestRow.contest_id)):
+            for contest in db.scalars(select(ContestRow).where(ContestRow.contest_id.in_(ids), ContestRow.deleted_at.is_(None)).order_by(ContestRow.start_at.desc(), ContestRow.contest_id)):
                 user["operator_contests"].append(dict(contest_id=contest.contest_id,
                     contest_title=contest.title, display_name=staff.display_name,
                     role_title=title_for_roles(roles.get(contest.contest_id, [])) or title_for_scopes(scopes[contest.contest_id]) or "운영진"))
