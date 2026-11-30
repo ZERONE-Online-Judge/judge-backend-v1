@@ -79,7 +79,7 @@ def detail(cid, pid, tid):
         return result
 
 
-def create(cid, pid, goal, source_asset_id=None, parent_task_id=None, created_by=None):
+def create(cid, pid, goal, source_asset_id=None, parent_task_id=None, created_by=None, *, requester_account_id=None):
     from app.services import verification_agent as agent
 
     goal = goal.strip()
@@ -210,6 +210,7 @@ def create(cid, pid, goal, source_asset_id=None, parent_task_id=None, created_by
             source_asset_id=source_asset_id,
             parent_task_id=parent_task_id,
             created_by=created_by,
+            requester_account_id=requester_account_id,
         )
         db.add(task)
         state = agent.initial_state(db, row, context)

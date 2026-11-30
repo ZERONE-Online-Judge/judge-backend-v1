@@ -565,7 +565,10 @@ def create_submission(contest_id: str, problem_id: str, payload: SubmissionCreat
         submission = (
             create_preview_submission(contest_id, problem_id, participant, payload.language, payload.source_code)
             if participant.get("is_preview") else
-            store.create_submission(contest_id, problem_id, str(participant["member"].email), payload.language, payload.source_code)
+            store.create_submission(
+                contest_id, problem_id, str(participant["member"].email), payload.language, payload.source_code,
+                actor_account_id=participant.get("_sso_actor_account_id"),
+            )
         )
     except ValueError as error:
         if "division mismatch" in str(error):
@@ -593,7 +596,10 @@ def create_mock_submission(contest_id: str, problem_id: str, payload: Submission
     if not payload.source_code.strip():
         raise AppError(422, "validation_error", "Source code is required.")
     try:
-        submission = store.create_mock_submission(contest_id, problem_id, payload.language, payload.source_code)
+        submission = store.create_mock_submission(
+            contest_id, problem_id, payload.language, payload.source_code,
+            actor_account_id=participant.get("_sso_actor_account_id") if participant else None,
+        )
     except ValueError:
         raise not_found()
     show_progress = contest.participant_progress_visible or contest.mock_judging_progress_visible

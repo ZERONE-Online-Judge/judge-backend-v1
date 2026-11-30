@@ -252,7 +252,19 @@ class JudgeJobRow(Base):
     assigned_node_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     lease_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
     leased_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    actor_receipt_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class JudgeJobActorReceiptRow(Base):
+    __tablename__ = "judge_job_actor_receipts"
+
+    receipt_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    judge_job_id: Mapped[str] = mapped_column(
+        ForeignKey("judge_jobs.judge_job_id", ondelete="CASCADE"), index=True,
+    )
+    account_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    job: Mapped[JudgeJobRow] = relationship()
 
 
 class RejudgingRow(Base):
@@ -816,6 +828,7 @@ class VerificationTaskRow(Base):
     goal: Mapped[str] = mapped_column(Text)
     source_asset_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    requester_account_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 

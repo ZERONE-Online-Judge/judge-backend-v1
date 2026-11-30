@@ -189,8 +189,15 @@ def active(row, node_id, lease):
 
 
 def owns(job_id, node_id, lease):
+    return owned_source_reference(job_id, node_id, lease) is not None
+
+
+def owned_source_reference(job_id, node_id, lease):
     with store._session() as db:
-        return active(db.get(JudgeJobRow, job_id), node_id, lease)
+        job = db.get(JudgeJobRow, job_id)
+        if active(job, node_id, lease):
+            return job.actor_receipt_id or job_id
+        return None
 
 
 def renew_all(secret, stop):
@@ -278,11 +285,12 @@ def send_assignment(node_id, secret, entry, client, original):
             capabilities.append(editor_judging.SUBTASKS)
         elif assignment.get("collect_all_results"):
             capabilities.append(verification_execution.CAPABILITY)
-        if not owns(job_id, node_id, lease):
+        source_reference = owned_source_reference(job_id, node_id, lease)
+        if source_reference is None:
             forget(dispatch_id)
             return None
         return client.request("POST", "/jobs", {"id": dispatch_id, "assignment": assignment,
-                              "required_capabilities": capabilities, "queue": queue}, source_job_id=job_id)
+                              "required_capabilities": capabilities, "queue": queue}, source_job_id=source_reference)
     except ArtifactMissing:
         # Revalidate against Core on the next pass rather than reusing a stale
         # positive cache entry after garbage collection or a storage restart.

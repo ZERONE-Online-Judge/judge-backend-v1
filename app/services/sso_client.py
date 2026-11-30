@@ -110,6 +110,11 @@ def claims_for(identity: Identity) -> dict:
     return {"sso_session_id": identity.session_id, "sso_account_id": identity.account_id}
 
 
+def verified_account_id(claims: dict) -> str | None:
+    identity = claims.get("sso_identity")
+    return identity.account_id if isinstance(identity, Identity) else None
+
+
 def legacy_auth_path(path: str) -> bool:
     path = path.rstrip("/")
     if path.startswith(("/api/editor/auth/", "/api/auth/staff/")):

@@ -12,8 +12,9 @@ from pydantic import SecretStr, ValidationError
 from sqlalchemy.exc import TimeoutError as DatabasePoolTimeout
 
 from app.models import StaffAccount
-from app.orm_models import VerificationExecutionRow
+from app.orm_models import TeamMemberRow, VerificationExecutionRow
 from app.services import rejudging
+from app.services.core_judge_actors import resolve_judge_actors
 from app.services.storage import object_storage
 from app.services.store import store
 from app.settings import Settings, settings
@@ -140,6 +141,46 @@ def test_contest_core_scores_testcases_and_preserves_staged_rejudge(context, bri
     assert rejudging.detail(store, context.cid, batch["rejudging_id"])["status"] == "ready"
     rejudging.decide(store, context.cid, batch["rejudging_id"], "apply", ACTOR)
     assert store.get_submission(sid).score == 100
+
+
+def test_relay_keeps_distinct_requester_receipts_when_retrying_a_submission(context, bridge):
+    fake, client = bridge
+    solver = "70300000-0000-4000-8000-000000000001"
+    operator = "70300000-0000-4000-8000-000000000002"
+    submission = store.create_submission(
+        context.cid, context.pid, "team1@example.com", "cpp17", "int main(){}", actor_account_id=solver,
+    )
+    node = relay.register(SECRET)
+    relay.persist_claims(node, SECRET, 4)
+    [original] = relay.pending()
+    relay.reconcile(node, SECRET, original, client)
+    original_ref = fake.source_jobs[original.dispatch_id]
+    fake.jobs[original.dispatch_id] = {"status": "failed", "result": {"final_status": "system_error"}}
+    relay.reconcile(node, SECRET, original, client)
+    assert relay.pending() == []
+    assert store.get_submission(submission.submission_id).status == "system_error"
+    with context.sessions.begin() as db:
+        db.get(TeamMemberRow, "member1").email = "different@example.com"
+
+    store.retry_system_error_submission(context.cid, submission.submission_id, actor_account_id=operator)
+    relay.persist_claims(node, SECRET, 4)
+    [retry] = relay.pending()
+    relay.reconcile(node, SECRET, retry, client)
+    retry_ref = fake.source_jobs[retry.dispatch_id]
+    assert original.job_id == retry.job_id
+    assert len({original_ref, retry_ref, original.job_id}) == 3
+    for assignment in fake.assignments.values():
+        assert "actor_receipt_id" not in assignment["assignment"]
+        assert "account_id" not in assignment["assignment"]
+    with context.sessions() as db:
+        assert resolve_judge_actors(db, [original_ref, retry_ref, original.job_id], []) == {
+            "actor_reference_version": 1,
+            "source_jobs": {
+                original_ref: {"kind": "person", "account_id": solver},
+                retry_ref: {"kind": "person", "account_id": operator},
+            },
+            "core_jobs": {},
+        }
 
 
 @pytest.mark.parametrize("scenario,scoring_mode", [

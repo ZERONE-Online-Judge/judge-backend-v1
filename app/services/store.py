@@ -105,6 +105,7 @@ from app.services.security import decode_session_token, hash_password, new_sessi
 from app.services.client_environment import classify_user_agent, decode_environment, describe_session, encode_environment, latest_descriptions
 from app.services.node_credentials import valid_node_credential
 from app.services.result_cache import cached_result
+from app.services.core_judge_actors import record_actor_receipt
 from app import scoring
 from app.services import rejudging
 from app.services.storage import object_storage
@@ -167,10 +168,14 @@ def _schedule_status(status: str, start_at: datetime, end_at: datetime, now: dat
     return status
 
 
-def _valid_session_token(token: str, expected_type: str) -> bool:
+def _session_token_claims(token: str, expected_type: str) -> dict | None:
     if token.count(".") != 2:
-        return not sso_client.enabled()
-    return decode_session_token(token, expected_type) is not None
+        return None if sso_client.enabled() else {}
+    return decode_session_token(token, expected_type)
+
+
+def _valid_session_token(token: str, expected_type: str) -> bool:
+    return _session_token_claims(token, expected_type) is not None
 
 
 def _contest(row: ContestRow, *, release_locked: bool = False, scoring_locked: bool = False) -> Contest:
@@ -2381,7 +2386,8 @@ class DbStore:
             return profile
 
     def get_participant_by_general_access_token(self, contest_id: str, access_token: str, *, enforce_access: bool = True) -> dict | None:
-        if not _valid_session_token(access_token, "general_access"):
+        claims = _session_token_claims(access_token, "general_access")
+        if claims is None:
             return None
         with self._session() as db:
             session = db.scalar(
@@ -2416,14 +2422,18 @@ class DbStore:
                 item for item in team_model.members
                 if item.team_member_id == member.team_member_id
             )
-            return {
+            participant = {
                 "team": team_model,
                 "member": member_model,
                 "division": _division(division),
             }
+            if account_id := sso_client.verified_account_id(claims):
+                participant["_sso_actor_account_id"] = account_id
+            return participant
 
     def get_staff_by_general_access_token(self, access_token: str, *, touch: bool = True) -> StaffAccount | None:
-        if not _valid_session_token(access_token, "general_access"):
+        claims = _session_token_claims(access_token, "general_access")
+        if claims is None:
             return None
         with self._session() as db:
             session = db.scalar(
@@ -2439,7 +2449,9 @@ class DbStore:
                 return None
             if touch:
                 self._touch_session(db, session)
-            return _staff(account)
+            staff = _staff(account)
+            staff._sso_account_id = sso_client.verified_account_id(claims)
+            return staff
 
     def refresh_general_session(self, refresh_token: str) -> dict | None:
         if not _valid_session_token(refresh_token, "general_refresh"):
@@ -2580,7 +2592,8 @@ class DbStore:
             return _staff(account) if account else None
 
     def get_participant_by_access_token(self, contest_id: str, access_token: str, *, enforce_access: bool = True) -> dict | None:
-        if not _valid_session_token(access_token, "participant_access"):
+        claims = _session_token_claims(access_token, "participant_access")
+        if claims is None:
             from app.services.participant_preview import get_preview_participant
             return get_preview_participant(contest_id, access_token)
         with self._session() as db:
@@ -2610,11 +2623,14 @@ class DbStore:
             db.info.setdefault("request_divisions", {})[division.division_id] = division
             team_model = _participant_team(team)
             member_model = next(item for item in team_model.members if item.team_member_id == member.team_member_id)
-            return {
+            participant = {
                 "team": team_model,
                 "member": member_model,
                 "division": _division(division),
             }
+            if account_id := sso_client.verified_account_id(claims):
+                participant["_sso_actor_account_id"] = account_id
+            return participant
 
     def refresh_staff_session(self, refresh_token: str) -> dict | None:
         if not _valid_session_token(refresh_token, "staff_refresh"):
@@ -4520,7 +4536,10 @@ class DbStore:
                 )
             return result
 
-    def create_submission(self, contest_id: str, problem_id: str, team_member_email: str, language: str, source_code: str) -> Submission:
+    def create_submission(
+        self, contest_id: str, problem_id: str, team_member_email: str, language: str, source_code: str,
+        *, actor_account_id: str | None = None,
+    ) -> Submission:
         source_code = _normalize_source_code(source_code)
         with self._session() as db:
             contest, problem = _submission_context(db, contest_id, problem_id)
@@ -4549,20 +4568,23 @@ class DbStore:
             db.add(submission)
             db.flush()
             next_position = (db.scalar(select(func.max(JudgeJobRow.queue_position))) or 0) + 1
-            db.add(
-                JudgeJobRow(
-                    submission_id=submission.submission_id,
-                    contest_id=contest_id,
-                    division_id=team.division_id,
-                    status=JudgeJobStatus.PENDING.value,
-                    queue_position=next_position,
-                )
+            job = JudgeJobRow(
+                submission_id=submission.submission_id,
+                contest_id=contest_id,
+                division_id=team.division_id,
+                status=JudgeJobStatus.PENDING.value,
+                queue_position=next_position,
             )
+            db.add(job)
+            if actor_account_id:
+                record_actor_receipt(db, job, actor_account_id)
             db.commit()
             db.refresh(submission)
             return _submission(submission)
 
-    def retry_system_error_submission(self, contest_id: str, submission_id: str):
+    def retry_system_error_submission(
+        self, contest_id: str, submission_id: str, *, actor_account_id: str | None = None,
+    ):
         """Requeue the same submission once, keeping its source and original time."""
         with self._session() as db:
             # Match the job -> submission lock order used by result reporting.
@@ -4606,6 +4628,7 @@ class DbStore:
             job.lease_token = None
             job.leased_at = None
             job.queue_position = (db.scalar(select(func.max(JudgeJobRow.queue_position))) or 0) + 1
+            record_actor_receipt(db, job, actor_account_id)
             from app.orm_models import VerificationRunRow
             run = db.get(VerificationRunRow, submission_id)
             if run:
@@ -4627,6 +4650,7 @@ class DbStore:
         verification_asset_id: str | None = None,
         submitted_by_name: str | None = None,
         submitted_by_email: str | None = None,
+        actor_account_id: str | None = None,
     ) -> Submission:
         source_code = _normalize_source_code(source_code)
         with self._session() as db:
@@ -4652,20 +4676,24 @@ class DbStore:
                 from app.services.verification_ai import attach_run
                 attach_run(db, submission, verification_asset_id)
             next_position = (db.scalar(select(func.max(JudgeJobRow.queue_position))) or 0) + 1
-            db.add(
-                JudgeJobRow(
-                    submission_id=submission.submission_id,
-                    contest_id=contest_id,
-                    division_id=problem.division_id,
-                    status=JudgeJobStatus.PENDING.value,
-                    queue_position=next_position,
-                )
+            job = JudgeJobRow(
+                submission_id=submission.submission_id,
+                contest_id=contest_id,
+                division_id=problem.division_id,
+                status=JudgeJobStatus.PENDING.value,
+                queue_position=next_position,
             )
+            db.add(job)
+            if actor_account_id:
+                record_actor_receipt(db, job, actor_account_id)
             db.commit()
             db.refresh(submission)
             return _submission(submission, staff_titles=_submission_staff_titles([submission], db))
 
-    def create_mock_submission(self, contest_id: str, problem_id: str, language: str, source_code: str) -> Submission:
+    def create_mock_submission(
+        self, contest_id: str, problem_id: str, language: str, source_code: str,
+        *, actor_account_id: str | None = None,
+    ) -> Submission:
         source_code = _normalize_source_code(source_code)
         with self._session() as db:
             contest, problem = _submission_context(db, contest_id, problem_id)
@@ -4688,15 +4716,16 @@ class DbStore:
             db.add(submission)
             db.flush()
             next_position = (db.scalar(select(func.max(JudgeJobRow.queue_position))) or 0) + 1
-            db.add(
-                JudgeJobRow(
-                    submission_id=submission.submission_id,
-                    contest_id=contest_id,
-                    division_id=problem.division_id,
-                    status=JudgeJobStatus.PENDING.value,
-                    queue_position=next_position,
-                )
+            job = JudgeJobRow(
+                submission_id=submission.submission_id,
+                contest_id=contest_id,
+                division_id=problem.division_id,
+                status=JudgeJobStatus.PENDING.value,
+                queue_position=next_position,
             )
+            db.add(job)
+            if actor_account_id:
+                record_actor_receipt(db, job, actor_account_id)
             db.commit()
             db.refresh(submission)
             return _submission(submission)

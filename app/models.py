@@ -4,7 +4,7 @@ from enum import StrEnum
 from typing import Annotated, Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, EmailStr, Field, StringConstraints
+from pydantic import BaseModel, EmailStr, Field, PrivateAttr, StringConstraints
 from app.problem_languages import ProblemStatements
 from app.judge_languages import ContestProgrammingLanguages, ProgrammingLanguages
 from app.presentation_alerts import AlertMinutes, default_alert_minutes
@@ -98,6 +98,11 @@ class StaffAccount(BaseModel):
     contest_scopes: dict[str, list[str]] = Field(default_factory=dict)
     contest_roles: dict[str, list[str]] = Field(default_factory=dict)
     protected_master_contests: list[str] = Field(default_factory=list)
+    _sso_account_id: str | None = PrivateAttr(default=None)
+
+    @property
+    def sso_account_id(self) -> str | None:
+        return self._sso_account_id
 
 
 class TeamMember(BaseModel):

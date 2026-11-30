@@ -1298,9 +1298,11 @@ async def submission_rejudgings(contest_id: str, submission_id: str, request: Re
 
 @router.post("/operator/contests/{contest_id}/submissions/{submission_id}/rejudge")
 async def retry_system_error(contest_id: str, submission_id: str, request: Request):
-    require_contest_staff(request, contest_id, "contest.submission.view")
+    account = require_contest_staff(request, contest_id, "contest.submission.view")
     require_contest_staff(request, contest_id, "contest.problem.test")
-    submission, previous = store.retry_system_error_submission(contest_id, submission_id)
+    submission, previous = store.retry_system_error_submission(
+        contest_id, submission_id, actor_account_id=account.sso_account_id,
+    )
     request.state.audit_rejudge = {
         "submission_id": submission_id,
         "problem_id": submission.problem_id,
@@ -1364,6 +1366,7 @@ async def create_operator_test_submission(contest_id: str, problem_id: str, payl
             verification_asset_id=payload.verification_asset_id,
             submitted_by_name=account.display_name,
             submitted_by_email=str(account.email),
+            actor_account_id=account.sso_account_id,
         )
     except ValueError:
         raise not_found()

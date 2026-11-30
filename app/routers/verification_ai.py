@@ -63,7 +63,8 @@ def create_task(
             contest_id,
             problem_id,
             **payload.model_dump(),
-            created_by=staff.staff_account_id
+            created_by=staff.staff_account_id,
+            requester_account_id=staff.sso_account_id,
         )),
     )
 

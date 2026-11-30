@@ -16,6 +16,7 @@ from app.orm_models import (
     VerificationRunRow, VerificationTrialRow,
 )
 from app import scoring
+from app.services.core_judge_actors import record_actor_receipt
 from app.services.errors import AppError
 from app.services.judging_inputs import require_active_testcases
 from app.services.storage import object_storage
@@ -209,6 +210,8 @@ def _create(store, cid, *, submission_id=None, problem_id=None, team_id=None, la
             job = JudgeJobRow(judge_job_id=new_id(), submission_id=row.submission_id,
                 contest_id=cid, division_id=row.division_id, status="pending", queue_position=position + index)
             db.add(job)
+            if actor.sso_account_id:
+                record_actor_receipt(db, job, actor.sso_account_id)
             db.flush()
             db.add(Item(rejudging_item_id=new_id(), rejudging_id=batch.rejudging_id,
                 submission_id=row.submission_id, active_submission_id=row.submission_id,

@@ -8,7 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
 from app.orm_models import (
-    AccessLogRow, ContestDivisionRow, ContestRow, CoreJudgeDispatchRow, JudgeJobRow, OperationalAuditLogRow,
+    AccessLogRow, ContestDivisionRow, ContestRow, CoreJudgeDispatchRow, JudgeJobActorReceiptRow, JudgeJobRow, OperationalAuditLogRow,
     ParticipantTeamRow, ProblemRow, RejudgingItemRow, RejudgingRow, StaffAccountRow, SubmissionRow, TeamMemberRow,
     VerificationTaskRow, VerificationTrialRow,
 )
@@ -136,6 +136,8 @@ def test_judge_actor_bridge_links_owned_dispatches_and_durable_requests(monkeypa
             "preview": ("participant_preview", "preview@example.com"),
             "verification": ("verification_trial", None),
             "system": ("verification_trial", None),
+            "unknown-system": ("verification_trial", None),
+            "legacy-agent": ("verification_trial", None),
             "mock": ("mock_judging", None),
             "unregistered": ("operator_test", "not-an-email"),
         }
@@ -150,17 +152,33 @@ def test_judge_actor_bridge_links_owned_dispatches_and_durable_requests(monkeypa
         for index, name in enumerate([*submissions, "rejudge"]):
             db.add(JudgeJobRow(judge_job_id=name + "-job", submission_id="normal" if name == "rejudge" else name,
                                contest_id="event", division_id="division", status="running",
-                               queue_position=index, lease_token="live-lease"))
+                               queue_position=index, lease_token="live-lease",
+                               actor_receipt_id={"normal": "retry-receipt", "operator": "operator-receipt",
+                                                 "rejudge": "rejudge-receipt"}.get(name)))
+        accounts = {
+            "normal": "70300000-0000-4000-8000-000000000001",
+            "retry": "70300000-0000-4000-8000-000000000002",
+            "operator": "70300000-0000-4000-8000-000000000003",
+            "rejudge": "70300000-0000-4000-8000-000000000004",
+            "verification": "70300000-0000-4000-8000-000000000005",
+        }
+        for actor in ("normal", "retry", "operator", "rejudge"):
+            job_name = "normal" if actor == "retry" else actor
+            db.add(JudgeJobActorReceiptRow(receipt_id=actor + "-receipt",
+                                            judge_job_id=job_name + "-job", account_id=accounts[actor]))
         db.add(RejudgingRow(rejudging_id="rejudge", contest_id="event", problem_id="problem", status="running",
                            reason="private reason", scope={}, judge_context={}, context_hash="hash", requested_by_name="검토자",
                            requested_by_email="rejudge@example.com"))
         db.add(RejudgingItemRow(rejudging_item_id="item", rejudging_id="rejudge", submission_id="normal",
                                 judge_job_id="rejudge-job", original_result={}, candidate_result={}))
-        db.add(VerificationTrialRow(submission_id="verification", analysis_id="task", contest_id="event",
-                                    problem_id="problem", context_hash="hash", cache_key="hash", artifact_id="artifact",
-                                    testcase_count=1))
-        db.add(VerificationTaskRow(analysis_id="task", contest_id="event", problem_id="problem", goal="private goal",
-                                   created_by="verifier"))
+        for name in ("verification", "system", "unknown-system", "legacy-agent"):
+            db.add(VerificationTrialRow(submission_id=name, analysis_id=name + "-task", contest_id="event",
+                                        problem_id="problem", context_hash="hash", cache_key=name,
+                                        artifact_id="artifact", testcase_count=1))
+        for name, requester in (("verification", "verifier"), ("system", None), ("legacy-agent", "deleted-staff")):
+            db.add(VerificationTaskRow(analysis_id=name + "-task", contest_id="event", problem_id="problem",
+                                       goal="private goal", created_by=requester,
+                                       requester_account_id=accounts.get(name)))
         for dispatch_id, job_id, lease_token in (
             ("normal-dispatch", "normal-job", "live-lease"),
             ("rejudge-dispatch", "rejudge-job", "live-lease"),
@@ -174,7 +192,10 @@ def test_judge_actor_bridge_links_owned_dispatches_and_durable_requests(monkeypa
     client = TestClient(app)
     path = "/api/internal/core-admin/judge-actors"
     request = {
-        "source_job_ids": [*(name + "-job" for name in submissions), "rejudge-job", "missing-job"],
+        "source_job_ids": [
+            *(name + "-job" for name in submissions), "rejudge-job", "missing-job",
+            "normal-receipt", "retry-receipt", "operator-receipt", "rejudge-receipt",
+        ],
         "core_job_ids": ["normal-dispatch", "rejudge-dispatch", "stale-dispatch", "missing-dispatch"],
     }
     assert client.post(path, json=request).status_code == 401
@@ -184,17 +205,18 @@ def test_judge_actor_bridge_links_owned_dispatches_and_durable_requests(monkeypa
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "private, no-store"
     assert response.json()["data"] == {
+        "actor_reference_version": 1,
         "source_jobs": {
-            "normal-job": {"kind": "person", "email": "member@example.com"},
-            "operator-job": {"kind": "person", "email": "operator@example.com"},
-            "preview-job": {"kind": "person", "email": "preview@example.com"},
-            "verification-job": {"kind": "person", "email": "verifier@example.com"},
+            "normal-receipt": {"kind": "person", "account_id": accounts["normal"]},
+            "retry-receipt": {"kind": "person", "account_id": accounts["retry"]},
+            "operator-receipt": {"kind": "person", "account_id": accounts["operator"]},
+            "verification-job": {"kind": "person", "account_id": accounts["verification"]},
             "system-job": {"kind": "system"},
-            "rejudge-job": {"kind": "person", "email": "rejudge@example.com"},
+            "rejudge-receipt": {"kind": "person", "account_id": accounts["rejudge"]},
         },
         "core_jobs": {
-            "normal-dispatch": {"kind": "person", "email": "member@example.com"},
-            "rejudge-dispatch": {"kind": "person", "email": "rejudge@example.com"},
+            "normal-dispatch": {"kind": "person", "account_id": accounts["retry"]},
+            "rejudge-dispatch": {"kind": "person", "account_id": accounts["rejudge"]},
         },
     }
     engine.dispose()

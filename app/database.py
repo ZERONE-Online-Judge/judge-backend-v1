@@ -151,6 +151,14 @@ def create_schema() -> None:
                 if "sso_session_id" not in {column["name"] for column in inspector.get_columns(table)}:
                     connection.execute(text(f"ALTER TABLE {table} ADD COLUMN sso_session_id VARCHAR(64)"))
                 connection.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table}_sso_session_id ON {table} (sso_session_id)"))
+            for table, fields in (
+                ("judge_jobs", {"actor_receipt_id": 36}),
+                ("verification_tasks", {"requester_account_id": 64}),
+            ):
+                columns = {column["name"] for column in inspector.get_columns(table)}
+                for name, length in fields.items():
+                    if name not in columns:
+                        connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} VARCHAR({length})"))
     with engine.begin() as connection:
         connection.execute(text("CREATE INDEX IF NOT EXISTS idx_submissions_submitted_id ON submissions (submitted_at DESC, submission_id DESC)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS idx_submissions_contest_submitted_id ON submissions (contest_id, submitted_at DESC, submission_id DESC)"))

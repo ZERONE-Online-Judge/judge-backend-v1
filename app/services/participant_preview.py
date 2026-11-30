@@ -13,7 +13,9 @@ from app.orm_models import (
     ContestRow, ContestDivisionRow, GeneralSessionRow, JudgeJobRow, ParticipantPreviewQuestionRow,
     ParticipantPreviewSessionRow, ProblemRow, StaffAccountRow, SubmissionRow,
 )
+from app.services.sso_client import verified_account_id
 from app.services.security import decode_session_token, token_hash
+from app.services.core_judge_actors import record_actor_receipt
 
 PREVIEW_SCOPE = "contest.participant.preview"
 PREVIEW_KIND = "participant_preview"
@@ -26,7 +28,8 @@ def _aware(value):
 def _account_session(db, contest_id: str, access_token: str):
     if not db.get(ContestRow, contest_id):
         return None
-    if not decode_session_token(access_token, "general_access"):
+    claims = decode_session_token(access_token, "general_access")
+    if claims is None:
         return None
     session = db.scalar(select(GeneralSessionRow).where(
         GeneralSessionRow.access_token_hash == token_hash(access_token),
@@ -42,7 +45,7 @@ def _account_session(db, contest_id: str, access_token: str):
 
     if not has_contest_permission(_staff(account), contest_id, PREVIEW_SCOPE):
         return None
-    return account, session
+    return account, session, verified_account_id(claims)
 
 
 def preview_account(contest_id: str, access_token: str):
@@ -52,7 +55,7 @@ def preview_account(contest_id: str, access_token: str):
         return _staff(pair[0]) if pair else None
 
 
-def _identity(account, division):
+def _identity(account, division, sso_account_id):
     from app.services.store import _division
     member = TeamMember(
         team_member_id=f"preview-member:{account.staff_account_id}:{division.division_id}",
@@ -63,7 +66,11 @@ def _identity(account, division):
         contest_id=division.contest_id, division_id=division.division_id,
         team_name=f"{account.display_name} · 참가자 미리보기", status="preview", members=[member],
     )
-    return {"team": team, "member": member, "division": _division(division), "is_preview": True, "preview_staff_id": account.staff_account_id}
+    participant = {"team": team, "member": member, "division": _division(division),
+                   "is_preview": True, "preview_staff_id": account.staff_account_id}
+    if sso_account_id:
+        participant["_sso_actor_account_id"] = sso_account_id
+    return participant
 
 
 def select_preview_division(contest_id: str, division_id: str, access_token: str):
@@ -71,7 +78,7 @@ def select_preview_division(contest_id: str, division_id: str, access_token: str
         pair = _account_session(db, contest_id, access_token)
         if not pair:
             return None
-        account, session = pair
+        account, session, sso_account_id = pair
         division = db.get(ContestDivisionRow, division_id)
         if not division or division.contest_id != contest_id:
             raise ValueError("division not found")
@@ -86,7 +93,7 @@ def select_preview_division(contest_id: str, division_id: str, access_token: str
             selection.division_id = division_id
         session.last_seen_at = now_utc()
         db.commit()
-        return _identity(account, division)
+        return _identity(account, division, sso_account_id)
 
 
 def get_preview_participant(contest_id: str, access_token: str):
@@ -94,14 +101,14 @@ def get_preview_participant(contest_id: str, access_token: str):
         pair = _account_session(db, contest_id, access_token)
         if not pair:
             return None
-        account, session = pair
+        account, session, sso_account_id = pair
         selection = db.get(ParticipantPreviewSessionRow, (session.general_session_id, contest_id))
         if not selection or selection.staff_account_id != account.staff_account_id:
             return None
         division = db.get(ContestDivisionRow, selection.division_id)
         if not division or division.contest_id != contest_id:
             return None
-        return _identity(account, division)
+        return _identity(account, division, sso_account_id)
 
 
 def owns_submission(participant: dict, submission) -> bool:
@@ -136,7 +143,12 @@ def create_preview_submission(contest_id: str, problem_id: str, participant: dic
         db.add(submission)
         db.flush()
         next_position = (db.scalar(select(func.max(JudgeJobRow.queue_position))) or 0) + 1
-        db.add(JudgeJobRow(submission_id=submission.submission_id, contest_id=contest_id, division_id=problem.division_id, status="pending", queue_position=next_position))
+        job = JudgeJobRow(submission_id=submission.submission_id, contest_id=contest_id,
+                          division_id=problem.division_id, status="pending", queue_position=next_position)
+        db.add(job)
+        account_id = participant.get("_sso_actor_account_id")
+        if account_id:
+            record_actor_receipt(db, job, account_id)
         db.commit()
         db.refresh(submission)
         return _submission(submission)
