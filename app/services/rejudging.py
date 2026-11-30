@@ -133,6 +133,7 @@ def create(store, cid, **kwargs):
 
 
 def _create(store, cid, *, submission_id=None, problem_id=None, team_id=None, language=None, reason, actor):
+    actor_account_id = getattr(actor, "sso_account_id", None)
     with store._session() as db:
         if submission_id:
             target = db.get(SubmissionRow, submission_id)
@@ -210,8 +211,8 @@ def _create(store, cid, *, submission_id=None, problem_id=None, team_id=None, la
             job = JudgeJobRow(judge_job_id=new_id(), submission_id=row.submission_id,
                 contest_id=cid, division_id=row.division_id, status="pending", queue_position=position + index)
             db.add(job)
-            if actor.sso_account_id:
-                record_actor_receipt(db, job, actor.sso_account_id)
+            if actor_account_id:
+                record_actor_receipt(db, job, actor_account_id)
             db.flush()
             db.add(Item(rejudging_item_id=new_id(), rejudging_id=batch.rejudging_id,
                 submission_id=row.submission_id, active_submission_id=row.submission_id,
