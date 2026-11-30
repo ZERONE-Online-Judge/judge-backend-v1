@@ -15,7 +15,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 from sqlalchemy import case, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError, TimeoutError as DatabasePoolTimeout
 
 from app.language_limits import agent_problem
 from app.models import JUDGE_FINAL_STATUSES, JudgeJobStatus, SubmissionStatus, now_utc
@@ -198,6 +198,8 @@ def renew_all(secret, stop):
                 except ValueError:
                     # Expired, cancelled or reclaimed. The relay will retire it.
                     continue
+                except DatabasePoolTimeout:
+                    LOGGER.warning("Contest judge lease renewal will retry for %s (database pool busy)", job_id)
         except Exception:
             LOGGER.exception("Could not renew Contest handoffs")
         stop.wait(interval)
@@ -224,10 +226,11 @@ def bundle_key(url):
 
 def materialize(assignment, client, *, warm_missing=False):
     job = deepcopy(assignment)
+    warm_verification = job.pop("warm_on_missing_bundle", False)
     key = job.pop("bundle_storage_key", None)
     legacy_key = bundle_key(job.pop("bundle_url", None))
     if not key or object_storage.size_bytes(key) is None:
-        if key and warm_missing:
+        if key and (warm_missing or warm_verification):
             try:
                 store.enqueue_missing_bundle(job["contest_id"], job["problem"]["problem_id"], key)
             except SQLAlchemyError:
@@ -249,14 +252,14 @@ def materialize(assignment, client, *, warm_missing=False):
     return job
 
 
-def apply_result(job_id, secret, lease, evidence):
+def apply_result(job_id, secret, lease, evidence, *, core_attempt=None):
     final = SubmissionStatus(evidence["final_status"])
     if final not in JUDGE_FINAL_STATUSES:
         raise DispatchRejected("Invalid final judge status")
     return store.report_judge_result(job_id, secret, lease, final, evidence.get("compile_message"),
                                      evidence.get("judge_message"), evidence.get("failed_testcase_order"),
                                      evidence.get("runtime_ms"), evidence.get("memory_kb"),
-                                     testcase_results=evidence.get("testcase_results"))
+                                     testcase_results=evidence.get("testcase_results"), core_attempt=core_attempt)
 
 
 def send_assignment(node_id, secret, entry, client, original):
@@ -289,7 +292,10 @@ def send_assignment(node_id, secret, entry, client, original):
 
 def send_preparation_batch(node_id, secret, batch, client):
     for entry, assignment in batch:
-        send_assignment(node_id, secret, entry, client, assignment)
+        try:
+            send_assignment(node_id, secret, entry, client, assignment)
+        except (httpx.HTTPError, OSError, DatabasePoolTimeout) as error:
+            LOGGER.warning("Contest artifact preparation %s will be retried (%s)", entry.job_id, type(error).__name__)
 
 
 def reconcile(node_id, secret, entry, client, prepare=None):
@@ -299,6 +305,7 @@ def reconcile(node_id, secret, entry, client, prepare=None):
         client.request("DELETE", path)
         forget(dispatch_id)
         return
+    attempt = None
     try:
         result = client.request("GET", path)
         original = None
@@ -316,24 +323,35 @@ def reconcile(node_id, secret, entry, client, prepare=None):
             if result is None:
                 return
         status = result["status"]
+        reported_attempt = result.get("attempts")
+        if type(reported_attempt) is int and reported_attempt > 0:
+            attempt = reported_attempt
         if status in {"completed", "failed", "cancelled"}:
             evidence = result.get("result")
             if evidence is None and result.get("result_available"):
                 evidence = (client.request("GET", path + "/result", raw=True) or {}).get("result")
-            if status == "completed" and not evidence:
+            if not evidence and (status == "completed" or result.get("result_available")):
                 raise ValueError("Core Judge result is missing")
-            apply_result(job_id, secret, lease, evidence or SYSTEM_ERROR)
+            apply_result(job_id, secret, lease, evidence or SYSTEM_ERROR, core_attempt=attempt)
             forget(dispatch_id)
         elif status in {"preparing", "judging"}:
             records = result.get("testcase_results") if original.get("collect_all_results") or original.get("scoring_mode") == "ioi" else None
             store.update_judge_progress(job_id, secret, lease, SubmissionStatus(status), result.get("progress_current"),
                                         result.get("progress_total"), progress_phase=result.get("progress_phase"),
-                                        testcase_results=records or None)
+                                        testcase_results=records or None, core_attempt=attempt)
     except (DispatchRejected, TestcaseResultsInvalid) as error:
         code, reason = (error.code, error.details["reason"]) if isinstance(error, TestcaseResultsInvalid) else ("dispatch_rejected", str(error))
         LOGGER.warning("Core Judge could not validate Contest dispatch %s (%s: %s)", job_id, code, reason)
-        apply_result(job_id, secret, lease, SYSTEM_ERROR)
+        apply_result(job_id, secret, lease, SYSTEM_ERROR, core_attempt=attempt)
         forget(dispatch_id)
+
+
+def reconcile_batch(node_id, secret, entries, client, prepare=None):
+    for entry in entries:
+        try:
+            reconcile(node_id, secret, entry, client, prepare=prepare)
+        except (ValueError, KeyError, OSError, httpx.HTTPError, DatabasePoolTimeout) as error:
+            LOGGER.warning("Core Judge dispatch %s will be retried (%s)", entry.job_id, type(error).__name__)
 
 
 def main():
@@ -379,13 +397,8 @@ def main():
                                 LOGGER.exception("Contest artifact preparation will be retried")
                     waiting = {}
                     in_flight = {dispatch_id for _, batch_ids in preparing.values() for dispatch_id in batch_ids}
-                    for entry in pending():
-                        if entry.dispatch_id in in_flight:
-                            continue
-                        try:
-                            reconcile(node_id, secret, entry, client, prepare=prepare)
-                        except (ValueError, KeyError, OSError) as error:
-                            LOGGER.warning("Core Judge dispatch %s will be retried (%s)", entry[0], type(error).__name__)
+                    entries = (entry for entry in pending() if entry.dispatch_id not in in_flight)
+                    reconcile_batch(node_id, secret, entries, client, prepare=prepare)
                     available = PREPARATION_WORKERS - len(preparing)
                     for group, batch in islice(waiting.items(), available):
                         future = preparers.submit(send_preparation_batch, node_id, secret, batch, client)

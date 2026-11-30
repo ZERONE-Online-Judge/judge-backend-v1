@@ -6106,7 +6106,10 @@ class DbStore:
                         if submission.submission_kind == "operator_test":
                             from app.services.verification_ai import snapshot_claim
                             snapshot_claim(db, submission, problem, active_set, testcase_rows)
-                        collect_all = verification_execution.claim(db, submission, node, row, active_set, testcase_rows) if submission.submission_kind == "operator_test" else False
+                        captures_verification = submission.submission_kind == "operator_test" and verification_execution.claim(
+                            db, submission, node, row, active_set, testcase_rows,
+                        )
+                        collect_all = captures_verification
                         scoring_mode = getattr(db.get(ContestRow, row.contest_id), "scoring_mode", "icpc") or "icpc"
                         if submission.submission_kind == "verification_trial":
                             # AI probes intentionally judge subsets/custom inputs; they
@@ -6143,6 +6146,7 @@ class DbStore:
                                 "testcases": testcases,
                                 "package_files": package_files,
                                 **({"bundle_storage_key": bundle_key} if core_references else {"bundle_url": bundle_url}),
+                                **({"warm_on_missing_bundle": True} if core_references and captures_verification else {}),
                                 **({"collect_all_results": True} if collect_all else {}),
                             }
                         )
@@ -6459,6 +6463,7 @@ class DbStore:
         progress_total: int | None,
         *, testcase_result: dict | None = None, testcase_results: list[dict] | None = None,
         progress_phase: str | None = None,
+        core_attempt: int | None = None,
     ) -> tuple[Submission, JudgeJob] | None:
         if status not in JUDGE_PROGRESS_STATUSES:
             raise ValueError("invalid judge progress status")
@@ -6483,6 +6488,8 @@ class DbStore:
             if execution:
                 if progress_total not in {None, len(execution.testcases)} or (testcase_result is not None and testcase_results is not None):
                     raise TestcaseResultsInvalid("invalid_progress")
+                if verification_execution.start_core_attempt(execution, core_attempt) and submission.scoring_mode == "ioi":
+                    submission.scoring_evidence = []
                 verification_execution.merge(execution, [testcase_result] if testcase_result is not None else (testcase_results or []))
                 progress_current, progress_total = len(execution.results), len(execution.testcases)
             elif submission.scoring_mode != "ioi" and (testcase_result is not None or testcase_results is not None):
@@ -6532,7 +6539,7 @@ class DbStore:
         failed_testcase_order: int | None,
         runtime_ms: int | None = None,
         memory_kb: int | None = None,
-        *, testcase_results: list[dict] | None = None,
+        *, testcase_results: list[dict] | None = None, core_attempt: int | None = None,
     ) -> tuple[Submission, JudgeJob] | None:
         if final_status not in JUDGE_FINAL_STATUSES:
             raise ValueError("invalid judge final status")
@@ -6588,6 +6595,8 @@ class DbStore:
                 db.commit()
                 return rejudging.candidate_submission(submission, rejudging_item), _job(job)
             if execution:
+                if verification_execution.start_core_attempt(execution, core_attempt) and submission.scoring_mode == "ioi":
+                    submission.scoring_evidence = []
                 verification_execution.merge(execution, testcase_results or [], (final_status.value, failed_testcase_order))
                 metrics = verification_execution.summary(execution)
                 runtime_ms, memory_kb = metrics["runtime_ms"], metrics["memory_kb"]

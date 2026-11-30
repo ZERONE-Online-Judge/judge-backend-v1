@@ -9,6 +9,7 @@ import certifi
 import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
+from sqlalchemy.exc import TimeoutError as DatabasePoolTimeout
 
 from app.models import StaffAccount
 from app.orm_models import VerificationExecutionRow
@@ -30,6 +31,7 @@ class CoreFixture:
         self.artifacts = {}
         self.jobs = {}
         self.assignments = {}
+        self.detached_results = {}
 
     def request(self, request):
         assert request.headers.get("authorization") == "Bearer " + TOKEN
@@ -48,6 +50,9 @@ class CoreFixture:
             self.assignments[body["id"]] = body
             self.jobs[body["id"]] = {"status": "waiting"}
             return httpx.Response(202, json={"data": self.jobs[body["id"]]})
+        if path.endswith("/result"):
+            result = self.detached_results.get(path.split("/")[-2])
+            return httpx.Response(200, json={"result": result}) if result else httpx.Response(404)
         job_id = path.split("/")[-1]
         if request.method == "DELETE" and job_id in self.jobs:
             self.jobs[job_id] = {"status": "cancelled"}
@@ -132,10 +137,13 @@ def test_contest_core_scores_testcases_and_preserves_staged_rejudge(context, bri
     assert store.get_submission(sid).score == 100
 
 
-@pytest.mark.parametrize("changed_metrics", [False, True])
-def test_core_verification_progress_merges_only_matching_terminal_output(context, bridge, caplog, changed_metrics):
+@pytest.mark.parametrize("scenario,scoring_mode", [
+    ("same_attempt", "icpc"), ("conflicting_metrics", "icpc"), ("restarted_terminal", "icpc"),
+    ("restarted_progress", "icpc"), ("restarted_progress", "ioi"),
+])
+def test_core_verification_evidence_follows_the_active_attempt(context, bridge, caplog, scenario, scoring_mode):
     fake, client = bridge
-    store.update_contest_settings(context.cid, scoring_mode="icpc")
+    store.update_contest_settings(context.cid, scoring_mode=scoring_mode)
     source = "int main(){}"
     payload = source.encode()
     key = f"contests/{context.cid}/problems/{context.pid}/verification-solutions/accepted/reference.cpp"
@@ -147,26 +155,47 @@ def test_core_verification_progress_merges_only_matching_terminal_output(context
     [entry] = relay.pending()
     relay.reconcile(node, SECRET, entry, client)
     job_id = entry.dispatch_id
-    assert fake.assignments[job_id]["required_capabilities"] == ["zoj-judge-full-v1"]
+    capability = "zoj-judge-full-v1" if scoring_mode == "icpc" else "zoj-judge-subtasks-v1"
+    assert fake.assignments[job_id]["required_capabilities"] == [capability]
+    assert fake.assignments[job_id]["queue"] == "bulk"
+    assert "warm_on_missing_bundle" not in fake.assignments[job_id]["assignment"]
+    assert all(item["input_url"].startswith("artifact://") for item in fake.assignments[job_id]["assignment"]["testcases"])
+    [(warm_id, contest_id, problem_id, _, bundle_key)] = store.claim_bundle_warm_jobs()
+    assert (contest_id, problem_id) == (context.cid, context.pid)
+    assert store.warm_problem_judge_bundle(contest_id, problem_id, expected_key=bundle_key)
+    store.complete_bundle_warm_job(warm_id)
+    assert not store.claim_bundle_warm_jobs()
 
     progress_case = {"index": 1, "final_status": "accepted", "runtime_ms": 5, "memory_kb": 150, "output_total_bytes": 2}
-    fake.jobs[job_id] = {"status": "judging", "testcase_results": [progress_case], "progress_current": 1, "progress_total": 2}
+    progress = {"status": "judging", "attempts": 1, "testcase_results": [progress_case], "progress_current": 1, "progress_total": 2}
+    fake.jobs[job_id] = progress
     relay.reconcile(node, SECRET, entry, client)
     with context.sessions() as db:
         saved = db.get(VerificationExecutionRow, submission.submission_id)
         assert saved.summary["completed"] == 1 and not saved.results[0]["output_available"]
+        assert saved.summary["core_attempt"] == 1
 
     output = b"1\n"
     full_case = {**progress_case, "output_base64": base64.b64encode(output).decode()}
-    if changed_metrics:
+    restarted = scenario.startswith("restarted")
+    if restarted or scenario == "conflicting_metrics":
         full_case["runtime_ms"] += 1
-    fake.jobs[job_id] = {"status": "completed", "result": {
+    if scenario == "restarted_progress":
+        replacement = progress_case | {"runtime_ms": full_case["runtime_ms"]}
+        fake.jobs[job_id] = progress | {"attempts": 2, "testcase_results": [replacement]}
+        relay.reconcile(node, SECRET, entry, client)
+        fake.jobs[job_id] = progress
+        relay.reconcile_batch(node, SECRET, [entry], client)
+        with context.sessions() as db:
+            saved = db.get(VerificationExecutionRow, submission.submission_id)
+            assert saved.summary["core_attempt"] == 2 and saved.results[0]["runtime_ms"] == replacement["runtime_ms"]
+    fake.jobs[job_id] = {"status": "completed", "attempts": 2 if restarted else 1, "result": {
         "final_status": "accepted", "testcase_results": [full_case, {**full_case, "index": 2}],
     }}
     relay.reconcile(node, SECRET, entry, client)
     assert relay.pending() == []
     reported = store.get_submission(submission.submission_id)
-    if changed_metrics:
+    if scenario == "conflicting_metrics":
         assert reported.status == "system_error" and reported.progress_current == 1
         assert "testcase_results_invalid: testcase_changed" in caplog.text
         assert full_case["output_base64"] not in caplog.text
@@ -175,7 +204,72 @@ def test_core_verification_progress_merges_only_matching_terminal_output(context
     with context.sessions() as db:
         saved = db.get(VerificationExecutionRow, submission.submission_id)
         assert saved.full_suite_complete and all(record["output_available"] for record in saved.results)
+        assert saved.summary["core_attempt"] == (2 if restarted else 1)
         assert [object_storage.read_bytes(key) for key in saved.storage_keys] == [output, output]
+
+
+def test_ordinary_ioi_operator_test_does_not_request_bundle_warming(context, bridge):
+    fake, client = bridge
+    store.create_operator_test_submission(context.cid, context.pid, "cpp17", "int main(){}")
+    node = relay.register(SECRET)
+    relay.persist_claims(node, SECRET, 4)
+    [entry] = relay.pending()
+    relay.reconcile(node, SECRET, entry, client)
+    assert fake.assignments[entry.dispatch_id]["assignment"]["collect_all_results"] is True
+    assert fake.assignments[entry.dispatch_id]["queue"] == "bulk"
+    assert not store.claim_bundle_warm_jobs()
+
+
+@pytest.mark.parametrize("core_status,verdict", [("completed", "accepted"), ("failed", "system_error")])
+def test_relay_keeps_pending_dispatch_when_core_result_fetch_is_temporarily_missing(context, bridge, core_status, verdict):
+    fake, client = bridge
+    sid, _ = create(context, claim=False)
+    node = relay.register(SECRET)
+    relay.persist_claims(node, SECRET, 4)
+    [entry] = relay.pending()
+    relay.reconcile(node, SECRET, entry, client)
+    fake.jobs[entry.dispatch_id] = {"status": core_status, "result_available": True}
+    relay.reconcile_batch(node, SECRET, [entry], client)
+    assert relay.pending() == [entry]
+    assert store.get_submission(sid).status == "preparing"
+
+    fake.detached_results[entry.dispatch_id] = {
+        "final_status": verdict, "judge_message": "원본 진단",
+        **({"testcase_results": [{"index": i, "final_status": "accepted"} for i in (1, 2)]} if verdict == "accepted" else {}),
+    }
+    relay.reconcile_batch(node, SECRET, [entry], client)
+    assert relay.pending() == []
+    result = store.get_submission(sid)
+    assert result.status == verdict and result.judge_message == "원본 진단"
+
+
+def test_relay_pool_timeout_does_not_drop_the_result_or_skip_other_jobs(context, bridge, monkeypatch):
+    fake, client = bridge
+    first, _ = create(context, team=1, claim=False)
+    second, _ = create(context, team=2, claim=False)
+    node = relay.register(SECRET)
+    relay.persist_claims(node, SECRET, 4)
+    entries = relay.pending()
+    for entry in entries:
+        relay.reconcile(node, SECRET, entry, client)
+        fake.jobs[entry.dispatch_id] = {"status": "completed", "result": {
+            "final_status": "accepted", "testcase_results": [{"index": i, "final_status": "accepted"} for i in (1, 2)],
+        }}
+    report = store.report_judge_result
+
+    def temporarily_busy(job_id, *args, **kwargs):
+        if job_id == entries[0].job_id:
+            raise DatabasePoolTimeout("test connection pool busy")
+        return report(job_id, *args, **kwargs)
+
+    with monkeypatch.context() as pressure:
+        pressure.setattr(store, "report_judge_result", temporarily_busy)
+        relay.reconcile_batch(node, SECRET, entries, client)
+    assert relay.pending() == entries[:1]
+    assert {store.get_submission(first).status, store.get_submission(second).status} == {"accepted", "preparing"}
+    relay.reconcile_batch(node, SECRET, relay.pending(), client)
+    assert relay.pending() == []
+    assert store.get_submission(first).status == store.get_submission(second).status == "accepted"
 
 
 def test_core_claim_only_persists_references_and_warms_once(context, bridge, monkeypatch):

@@ -26,6 +26,7 @@ def claim(db, submission, node, job, active_set, cases):
         "display_order", "input_storage_key", "output_storage_key", "input_sha256", "output_sha256"
     )} for case in cases]
     row.results = []
+    row.summary = {}
     row.full_suite_complete = False
     row.testcase_version = active_set.version if active_set else None
     row.node_name = node.node_name
@@ -41,9 +42,26 @@ def requeue(db, submission_id):
     if row is not None:
         row.results = []
         row.testcases = []
+        row.summary = {}
         row.full_suite_complete = False
         row.node_name = row.agent_version = row.lease_token = None
         refresh_summary(row)
+
+
+def start_core_attempt(row, attempt: int | None) -> bool:
+    if attempt is None:
+        return False
+    previous = (row.summary or {}).get("core_attempt", 1)
+    if attempt < previous:
+        raise ValueError("stale Core judge attempt")
+    restarted = attempt > previous
+    if restarted:
+        # A Core lease can change while the Contest dispatch lease stays live.
+        # Reuse the snapshotted tests, but don't mix observations from agents.
+        row.results = []
+        row.full_suite_complete = False
+    row.summary = {**(row.summary or {}), "core_attempt": attempt}
+    return restarted
 
 
 def output_key(row, index, sha):
@@ -121,12 +139,15 @@ def summary(row):
 
 
 def refresh_summary(row):
+    attempt = (row.summary or {}).get("core_attempt")
     row.summary = {"collect_all_results": True, "total": len(row.testcases), "completed": len(row.results),
             "full_suite_complete": row.full_suite_complete, "node_name": row.node_name,
             "agent_version": row.agent_version, "testcase_version": row.testcase_version,
             "observed_statuses": sorted({case["final_status"] for case in row.results}),
             "runtime_ms": max((case["runtime_ms"] for case in row.results if case["runtime_ms"] is not None), default=None),
             "memory_kb": max((case["memory_kb"] for case in row.results if case["memory_kb"] is not None), default=None)}
+    if attempt is not None:
+        row.summary["core_attempt"] = attempt
 
 
 def expectation_matches(expected, actual, row=None):
