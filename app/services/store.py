@@ -6570,6 +6570,7 @@ class DbStore:
                     existing.judge_message != judge_message, existing.failed_testcase_order != failed_testcase_order]):
                     raise ValueError("lease mismatch")
                 verification_execution.merge(execution, testcase_results or [], (final_status.value, failed_testcase_order))
+                db.commit()
                 return _submission(existing), _job(candidate)
             job = self._owned_running_job(db, job_id, node_secret, lease_token)
             if not job:

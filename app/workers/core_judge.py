@@ -280,8 +280,8 @@ def send_assignment(node_id, secret, entry, client, original):
         # positive cache entry after garbage collection or a storage restart.
         client.forget_artifacts()
         return None
-    except DispatchRejected:
-        LOGGER.warning("Core Judge could not validate Contest dispatch %s", job_id)
+    except DispatchRejected as error:
+        LOGGER.warning("Core Judge could not validate Contest dispatch %s (dispatch_rejected: %s)", job_id, error)
         apply_result(job_id, secret, lease, SYSTEM_ERROR)
         forget(dispatch_id)
         return None
@@ -329,8 +329,9 @@ def reconcile(node_id, secret, entry, client, prepare=None):
             store.update_judge_progress(job_id, secret, lease, SubmissionStatus(status), result.get("progress_current"),
                                         result.get("progress_total"), progress_phase=result.get("progress_phase"),
                                         testcase_results=records or None)
-    except (DispatchRejected, TestcaseResultsInvalid):
-        LOGGER.warning("Core Judge could not validate Contest dispatch %s", job_id)
+    except (DispatchRejected, TestcaseResultsInvalid) as error:
+        code, reason = (error.code, error.details["reason"]) if isinstance(error, TestcaseResultsInvalid) else ("dispatch_rejected", str(error))
+        LOGGER.warning("Core Judge could not validate Contest dispatch %s (%s: %s)", job_id, code, reason)
         apply_result(job_id, secret, lease, SYSTEM_ERROR)
         forget(dispatch_id)
 

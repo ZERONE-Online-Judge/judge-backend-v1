@@ -1,5 +1,6 @@
 """Contest owns its score and staged-rejudge state after Core execution."""
 
+import base64
 import hashlib
 import json
 import ssl
@@ -10,7 +11,9 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from app.models import StaffAccount
+from app.orm_models import VerificationExecutionRow
 from app.services import rejudging
+from app.services.storage import object_storage
 from app.services.store import store
 from app.settings import Settings, settings
 from app.workers import core_judge as relay
@@ -127,6 +130,52 @@ def test_contest_core_scores_testcases_and_preserves_staged_rejudge(context, bri
     assert rejudging.detail(store, context.cid, batch["rejudging_id"])["status"] == "ready"
     rejudging.decide(store, context.cid, batch["rejudging_id"], "apply", ACTOR)
     assert store.get_submission(sid).score == 100
+
+
+@pytest.mark.parametrize("changed_metrics", [False, True])
+def test_core_verification_progress_merges_only_matching_terminal_output(context, bridge, caplog, changed_metrics):
+    fake, client = bridge
+    store.update_contest_settings(context.cid, scoring_mode="icpc")
+    source = "int main(){}"
+    payload = source.encode()
+    key = f"contests/{context.cid}/problems/{context.pid}/verification-solutions/accepted/reference.cpp"
+    object_storage.write_bytes(key, payload)
+    asset = store.create_problem_asset(context.cid, context.pid, "reference.cpp", key, "text/plain", len(payload), hashlib.sha256(payload).hexdigest())
+    submission = store.create_operator_test_submission(context.cid, context.pid, "cpp17", source, verification_asset_id=asset.asset_id)
+    node = relay.register(SECRET)
+    relay.persist_claims(node, SECRET, 4)
+    [entry] = relay.pending()
+    relay.reconcile(node, SECRET, entry, client)
+    job_id = entry.dispatch_id
+    assert fake.assignments[job_id]["required_capabilities"] == ["zoj-judge-full-v1"]
+
+    progress_case = {"index": 1, "final_status": "accepted", "runtime_ms": 5, "memory_kb": 150, "output_total_bytes": 2}
+    fake.jobs[job_id] = {"status": "judging", "testcase_results": [progress_case], "progress_current": 1, "progress_total": 2}
+    relay.reconcile(node, SECRET, entry, client)
+    with context.sessions() as db:
+        saved = db.get(VerificationExecutionRow, submission.submission_id)
+        assert saved.summary["completed"] == 1 and not saved.results[0]["output_available"]
+
+    output = b"1\n"
+    full_case = {**progress_case, "output_base64": base64.b64encode(output).decode()}
+    if changed_metrics:
+        full_case["runtime_ms"] += 1
+    fake.jobs[job_id] = {"status": "completed", "result": {
+        "final_status": "accepted", "testcase_results": [full_case, {**full_case, "index": 2}],
+    }}
+    relay.reconcile(node, SECRET, entry, client)
+    assert relay.pending() == []
+    reported = store.get_submission(submission.submission_id)
+    if changed_metrics:
+        assert reported.status == "system_error" and reported.progress_current == 1
+        assert "testcase_results_invalid: testcase_changed" in caplog.text
+        assert full_case["output_base64"] not in caplog.text
+        return
+    assert reported.status == "accepted" and reported.progress_current == 2 and reported.judge_message is None
+    with context.sessions() as db:
+        saved = db.get(VerificationExecutionRow, submission.submission_id)
+        assert saved.full_suite_complete and all(record["output_available"] for record in saved.results)
+        assert [object_storage.read_bytes(key) for key in saved.storage_keys] == [output, output]
 
 
 def test_core_claim_only_persists_references_and_warms_once(context, bridge, monkeypatch):

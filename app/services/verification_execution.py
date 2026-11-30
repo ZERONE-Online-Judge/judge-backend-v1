@@ -50,6 +50,20 @@ def output_key(row, index, sha):
     return f"problems/{row.problem_id}/verification-outputs/{row.submission_id}/{index}-{sha}.out"
 
 
+def _reconcile_case(previous, incoming):
+    if previous is None or previous == incoming:
+        return incoming
+    if previous["output_available"] != incoming["output_available"]:
+        # Core omits captured output bytes from progress but keeps the status,
+        # metrics and output metadata. Accept only the matching full record.
+        full, partial = (incoming, previous) if incoming["output_available"] else (previous, incoming)
+        without_output = {key: value for key, value in full.items() if key not in {"output_size", "output_sha256"}}
+        without_output["output_available"] = False
+        if without_output == partial:
+            return full
+    raise TestcaseResultsInvalid("testcase_changed")
+
+
 def merge(row, values, terminal=None):
     expected = {case["display_order"] for case in row.testcases}
     previous = {case["index"]: case for case in row.results}
@@ -78,9 +92,7 @@ def merge(row, values, terminal=None):
             key = output_key(row, index, sha)
             if key not in row.storage_keys:
                 writes[key] = content
-        if index in previous and previous[index] != value:
-            raise TestcaseResultsInvalid("testcase_changed")
-        merged[index] = value
+        merged[index] = _reconcile_case(previous.get(index), value)
     if sum(case.get("output_size", 0) for case in merged.values()) > editor_judging.MAX_RUN_OUTPUT_BYTES:
         raise TestcaseResultsInvalid("output_budget_exceeded")
     complete = bool(expected) and set(merged) == expected

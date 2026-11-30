@@ -75,6 +75,59 @@ def test_full_results_progress_outputs_and_shared_history(context):
     assert history['analysis'] is None and not c['calls']
 
 
+def test_stripped_progress_can_gain_output_and_never_erase_saved_output(context):
+    c = context
+    sid, job = setup(c, 2)
+    first = case(1, output=b"4\n")
+    first["output_total_bytes"] = 10
+    first["output_truncated"] = True
+    second = case(2, output=b"")
+    stripped = [{key: value for key, value in item.items() if key != "output_base64"} for item in (first, second)]
+
+    def actual(index):
+        return execution.case_detail(c["cid"], c["pid"], sid, index)["actual"]
+
+    assert progress(job, stripped[:1]).status_code == 200
+    assert actual(1) is None
+    assert progress(job, [first]).status_code == 200
+    assert progress(job, stripped[:1]).status_code == 200
+    assert actual(1) == {"text": "4\n", "size": 10, "truncated": True}
+    assert progress(job, stripped[1:]).status_code == 200
+    assert finish(job, [first, second], "accepted", None).status_code == 200
+    assert finish(job, stripped, "accepted", None).status_code == 200
+    assert actual(2) == {"text": "", "size": 0, "truncated": False}
+    assert execution.case_list(c["cid"], c["pid"], sid)["execution"]["full_suite_complete"]
+
+
+def test_terminal_retry_can_persist_previously_omitted_output(context):
+    c = context
+    sid, job = setup(c, 1)
+    full = case(1, output=b"late output\n")
+    stripped = {key: value for key, value in full.items() if key != "output_base64"}
+    assert finish(job, [stripped], "accepted", None).status_code == 200
+    assert execution.case_detail(c["cid"], c["pid"], sid, 1)["actual"] is None
+    assert finish(job, [full], "accepted", None).status_code == 200
+    assert execution.case_detail(c["cid"], c["pid"], sid, 1)["actual"]["text"] == "late output\n"
+
+
+def test_output_enrichment_keeps_original_result_and_output_immutable(context):
+    c = context
+    sid, job = setup(c, 2)
+    full = case(1, output=b"4\n")
+    stripped = {key: value for key, value in full.items() if key != "output_base64"}
+    assert progress(job, [stripped]).status_code == 200
+    for changed in (full | {"runtime_ms": 45}, full | {"final_status": "wrong_answer"},
+                    full | {"output_total_bytes": 5, "output_truncated": True}):
+        rejected = progress(job, [changed])
+        assert rejected.status_code == 422 and rejected.json()["error"]["details"]["reason"] == "testcase_changed"
+    assert progress(job, [full]).status_code == 200
+    rejected = progress(job, [case(1, output=b"7\n")])
+    assert rejected.status_code == 422 and rejected.json()["error"]["details"]["reason"] == "testcase_changed"
+    assert execution.case_detail(c["cid"], c["pid"], sid, 1)["actual"]["text"] == "4\n"
+    with c["sessions"]() as db:
+        assert len(db.get(Execution, sid).storage_keys) == 1
+
+
 def test_unsupported_nodes_cannot_claim_full_runs_and_contest_path_stays_fail_fast(context):
     c = context
     sid = submit(c, claim=False)
