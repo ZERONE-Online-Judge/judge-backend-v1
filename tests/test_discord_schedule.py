@@ -77,6 +77,15 @@ def _tick():
 def test_existing_scoreboard_offsets_start_freeze_and_end(setup):
     sessions, clock, messages = setup
     _linked(sessions, connected=False)
+    with sessions.begin() as db:
+        db.get(ContestRow, "test").presentation_end_alert_minutes = [65, 30, 10, 5]
+    for minutes in (60, 30, 10):
+        warning_at = START - timedelta(minutes=minutes)
+        clock.now = warning_at - timedelta(milliseconds=1)
+        assert not _tick()
+        clock.now = warning_at
+        assert _tick()
+        assert not _tick()
     clock.now = START - timedelta(milliseconds=1)
     assert not _tick()
     clock.now = START
@@ -104,6 +113,9 @@ def test_existing_scoreboard_offsets_start_freeze_and_end(setup):
     assert not _tick()
     assert all(message["content"] == "대회 · Contest @everyone" for _, message in messages)
     assert [message["embeds"][0]["description"] for _, message in messages] == [
+        "대회 시작 1시간 전입니다.",
+        "대회 시작 30분 전입니다.",
+        "대회 시작 10분 전입니다.\n제출 마감 65분 전입니다.",
         "대회가 시작되었습니다.",
         "스코어보드 프리즈 30분 전입니다.",
         "스코어보드 프리즈 10분 전입니다.\n제출 마감 30분 전입니다.",
@@ -112,6 +124,30 @@ def test_existing_scoreboard_offsets_start_freeze_and_end(setup):
         "제출 마감 10분 전입니다.",
         "제출 마감 5분 전입니다.",
         "대회가 종료되었습니다.",
+    ]
+
+
+def test_start_warning_follows_the_updated_start_time(setup):
+    sessions, clock, messages = setup
+    _linked(sessions, connected=False)
+    original_warning_at = START - timedelta(minutes=30)
+    clock.now = original_warning_at - timedelta(seconds=1)
+    assert not _tick()
+    postponed_by = timedelta(minutes=15)
+    with sessions.begin() as db:
+        contest = db.get(ContestRow, "test")
+        contest.start_at = START + postponed_by
+        contest.presentation_freeze_alert_minutes = []
+        contest.presentation_end_alert_minutes = []
+
+    clock.now = original_warning_at
+    assert _tick()  # Consumes the obsolete warning without sending it.
+    assert not messages
+    clock.now = original_warning_at + postponed_by
+    assert _tick()
+    assert not _tick()
+    assert [message["embeds"][0]["description"] for _, message in messages] == [
+        "대회 시작 30분 전입니다.",
     ]
 
 

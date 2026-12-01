@@ -1,4 +1,4 @@
-"""Deliver Discord confirmations and the scoreboard's scheduled announcements."""
+"""Deliver Discord confirmations and contest schedule announcements."""
 
 import logging
 from dataclasses import dataclass
@@ -35,6 +35,11 @@ TIMING_LEASE = timedelta(seconds=20)
 CONNECTION_LIFETIME = timedelta(days=1)
 EVENT_RETENTION = timedelta(days=1)
 MAX_WARNING_OFFSET = timedelta(days=7)
+START_WARNINGS = (
+    (timedelta(hours=1), "1시간"),
+    (timedelta(minutes=30), "30분"),
+    (timedelta(minutes=10), "10분"),
+)
 
 
 @dataclass(frozen=True)
@@ -73,6 +78,8 @@ def _timings(contest: ContestRow) -> dict[datetime, list[str]]:
         start_at: ["대회가 시작되었습니다."],
         end_at: ["대회가 종료되었습니다."],
     }
+    for offset, label in START_WARNINGS:
+        timings[start_at - offset] = [f"대회 시작 {label} 전입니다."]
     freeze_at = _clock_time(contest.freeze_at) if contest.freeze_at else None
     freeze_mode = contest.scoreboard_freeze_mode or ScoreboardFreezeMode.AUTO
     if freeze_mode == ScoreboardFreezeMode.AUTO and freeze_at is not None and start_at < freeze_at < end_at:
