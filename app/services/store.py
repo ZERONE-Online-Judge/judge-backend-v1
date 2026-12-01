@@ -9,7 +9,7 @@ import secrets
 from zoneinfo import ZoneInfo
 from fastapi.encoders import jsonable_encoder
 
-from sqlalchemy import LargeBinary, cast, case as sql_case, delete, func, inspect, or_, select, tuple_, update
+from sqlalchemy import LargeBinary, and_, cast, case as sql_case, delete, func, inspect, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer, joinedload, load_only, object_session, selectinload
 
@@ -2699,6 +2699,48 @@ class DbStore:
             ).all()
             contests = list(_contest_models(db, rows).values())
             return [contest for contest in contests if contest_is_public(contest) or contest.contest_id in (visible_private_ids or set())]
+
+    def participant_contest_reminders(self, email: str, *, now: datetime) -> list[dict[str, str]]:
+        with self._session() as db:
+            reminders = db.execute(
+                select(ContestRow.contest_id, ContestRow.title, ContestRow.start_at, ContestRow.end_at)
+                .join(TeamMemberRow, TeamMemberRow.contest_id == ContestRow.contest_id)
+                .join(ParticipantTeamRow, and_(
+                    ParticipantTeamRow.participant_team_id == TeamMemberRow.participant_team_id,
+                    ParticipantTeamRow.contest_id == ContestRow.contest_id,
+                ))
+                .join(ContestDivisionRow, and_(
+                    ContestDivisionRow.division_id == ParticipantTeamRow.division_id,
+                    ContestDivisionRow.contest_id == ContestRow.contest_id,
+                ))
+                .where(
+                    func.lower(TeamMemberRow.email) == email.lower(),
+                    TeamMemberRow.access_blocked.is_(False),
+                    ParticipantTeamRow.access_blocked.is_(False),
+                    ParticipantTeamRow.withdrawn.is_(False),
+                    ~ParticipantTeamRow.team_name.startswith(OPERATOR_TEST_TEAM_PREFIX, autoescape=True),
+                    ContestRow.deleted_at.is_(None),
+                    ContestRow.start_at <= now + timedelta(hours=1),
+                    ContestRow.end_at > now,
+                    ContestRow.start_at < ContestRow.end_at,
+                    or_(
+                        ContestRow.status.in_([ContestStatus.OPEN.value, ContestStatus.RUNNING.value]),
+                        # The workspace promotes a scheduled contest as soon as it starts.
+                        and_(ContestRow.status == ContestStatus.SCHEDULED.value, ContestRow.start_at <= now),
+                    ),
+                )
+                .distinct()
+                .order_by(ContestRow.start_at, ContestRow.contest_id)
+            ).all()
+        return [
+            {
+                "contest_id": contest_id,
+                "title": title,
+                "start_at": _aware(start_at).astimezone(timezone.utc).isoformat(),
+                "end_at": _aware(end_at).astimezone(timezone.utc).isoformat(),
+            }
+            for contest_id, title, start_at, end_at in reminders
+        ]
 
     def get_public_contest(self, contest_id: str, *, allow_private: bool = False) -> Contest | None:
         contest = self.get_contest(contest_id)

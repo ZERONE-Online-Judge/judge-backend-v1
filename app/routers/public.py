@@ -1,4 +1,4 @@
-from app.services.request_sessions import request_database
+import hmac
 from datetime import timedelta
 
 from fastapi import APIRouter, Request, Response
@@ -9,13 +9,15 @@ from app.settings import settings
 from app.services.authz import bearer_token
 from app.services.contest_credits import contest_credit_assignments, contest_staff_credits
 from app.services.contest_visibility import contest_payload_for_view, visible_private_contest_ids, contest_has_ended
-from app.services import core_judge_status
+from app.services import core_judge_status, sso_client
 from app.services.errors import AppError, not_found
 from app.services.mail_templates import absolute_url, format_korean_datetime, render_branded_email
+from app.services.request_sessions import request_database
 from app.services.responses import ok, page
 from app.services.store import store
 
 router = APIRouter(tags=["public"])
+CONTEST_REMINDERS_PATH = "/public/contest-reminders"
 
 
 def _contest_payload(contest, request: Request, *, enforce_access: bool = True) -> dict:
@@ -83,6 +85,31 @@ def contests(request: Request, response: Response):
     response.headers["Vary"] = "Authorization"
     allowed_ids = visible_private_contest_ids(bearer_token(request))
     return page(request, [_contest_payload(contest, request, enforce_access=False) for contest in store.visible_public_contests(allowed_ids)])
+
+
+@router.get(CONTEST_REMINDERS_PATH)
+def contest_reminders(request: Request):
+    origin = request.headers.get("origin")
+    if origin is not None and origin not in settings.contest_reminder_allowed_origins:
+        raise AppError(403, "origin_denied", "허용되지 않은 대회 알림 요청입니다.")
+    token = request.cookies.get(sso_client.COOKIE)
+    identity = None
+    if token and sso_client.enabled():
+        try:
+            identity = sso_client.inspect_cookie(token)
+        except AppError as error:
+            if error.status_code not in {401, 404}:
+                raise
+    now = now_utc()
+    data = {"items": [], "viewer": None, "server_time": now.isoformat()}
+    if identity is not None and identity.expires_at > now.timestamp():
+        data["items"] = store.participant_contest_reminders(str(identity.email), now=now)
+        data["viewer"] = hmac.digest(
+            settings.auth_token_secret.encode(),
+            f"contest-reminders:v1:{identity.session_id}".encode(),
+            "sha256",
+        ).hex()
+    return ok(request, data)
 
 
 @router.get("/public/contests/{contest_id}")

@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     naver_site_verification: str | None = None
     cors_allow_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     cors_allow_origin_regex: str | None = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+    contest_reminder_origins: str = (
+        "https://zoj.kr,https://www.zoj.kr,https://contest.zoj.kr,"
+        "https://editor.zoj.kr,https://problems.zoj.kr,https://admin.zoj.kr"
+    )
     database_url: str = "sqlite:////private/tmp/zerone_online_judge_demo_v5.db"
     database_pool_size: int = 6
     database_max_overflow: int = 0
@@ -144,6 +148,27 @@ class Settings(BaseSettings):
     feature_public_scoreboard_penalty: bool = True
     feature_emergency_notice_auto: bool = True
     feature_usage_analytics: bool = True
+
+    @property
+    def contest_reminder_allowed_origins(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(
+            origin.strip().rstrip("/") for origin in self.contest_reminder_origins.split(",")
+            if origin.strip()
+        ))
+
+    @model_validator(mode="after")
+    def check_contest_reminder_origins(self):
+        schemes = {"https"} if self.app_env == "production" else {"http", "https"}
+        for origin in self.contest_reminder_allowed_origins:
+            target = urlsplit(origin)
+            if (
+                target.scheme not in schemes or not target.hostname or target.username is not None
+                or target.password is not None or target.path or target.query or target.fragment
+                or "*" in origin or target.hostname == "sso.zoj.kr"
+                or origin != f"{target.scheme}://{target.netloc}" or any(character.isspace() for character in origin)
+            ):
+                raise ValueError("Configure explicit ZOJ service origins for contest reminders")
+        return self
 
 
 settings = Settings()

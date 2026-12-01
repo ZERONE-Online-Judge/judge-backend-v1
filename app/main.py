@@ -15,6 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
+from starlette.types import Receive, Scope, Send
 from fastapi.exceptions import RequestValidationError
 
 from app.routers import admin, analytics, auth, internal_judge, operator, participant, public, presentation, seo, seo_documents, storage
@@ -73,8 +74,24 @@ ID_SEGMENT_PATTERN = re.compile(
 )
 
 cors_origins = [origin.strip() for origin in settings.cors_allow_origins.split(",") if origin.strip()]
+CONTEST_REMINDERS_PATH = f"/api{public.CONTEST_REMINDERS_PATH}"
 
 
+class PublicApiCorsMiddleware(CORSMiddleware):
+    def __init__(self, app, **options):
+        super().__init__(app, **options)
+        self.contest_reminders_cors = CORSMiddleware(
+            app,
+            allow_origins=settings.contest_reminder_allowed_origins,
+            allow_credentials=True,
+            allow_methods=["GET"],
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] == "http" and scope["path"].rstrip("/") == CONTEST_REMINDERS_PATH:
+            await self.contest_reminders_cors(scope, receive, send)
+        else:
+            await super().__call__(scope, receive, send)
 
 
 @app.exception_handler(DatabasePoolTimeout)
@@ -134,6 +151,9 @@ async def request_id_middleware(request: Request, call_next):
     response.headers["x-request-id"] = request.state.request_id
     if request.url.path.startswith(('/api/auth/','/api/editor/auth/','/api/admin/judge/editor-jobs')):
         response.headers['Cache-Control']='no-store'
+    elif request.url.path.rstrip("/") == CONTEST_REMINDERS_PATH:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers.add_vary_header("Cookie")
     return response
 
 
@@ -525,7 +545,7 @@ app.include_router(presentation.router, prefix="/api")
 # Admission precedes audit/auth work; CORS also applies to overload responses.
 app.add_middleware(RequestCapacityMiddleware)
 app.add_middleware(
-    CORSMiddleware,
+    PublicApiCorsMiddleware,
     allow_origins=cors_origins,
     allow_origin_regex=settings.cors_allow_origin_regex,
     allow_credentials=True,
