@@ -941,6 +941,13 @@ def delete_contest_discord_webhook(contest_id: str, webhook_id: str, request: Re
     return ok(request, {"deleted": True})
 
 
+@router.post(DISCORD_WEBHOOK_PATH + "/test")
+def test_contest_discord_webhook(contest_id: str, webhook_id: str, request: Request):
+    require_contest_staff(request, contest_id, "contest.board.question.manage")
+    discord_webhooks.send_test_message(contest_id, webhook_id)
+    return ok(request, {"sent": True})
+
+
 @router.patch("/operator/contests/{contest_id}/boards/{question_id}")
 async def update_question(contest_id: str, question_id: str, payload: ContestQuestionUpdateRequest, request: Request):
     require_contest_staff(request, contest_id, "contest.board.question.manage")

@@ -73,7 +73,7 @@ ID_SEGMENT_PATTERN = re.compile(
     r"/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
     re.IGNORECASE,
 )
-DISCORD_WEBHOOK_AUDIT_PATH = re.compile(r"/api/operator/contests/[^/]+/board/discord-webhooks(?:/[^/]+)?/?")
+DISCORD_WEBHOOK_AUDIT_PATH = re.compile(r"/api/operator/contests/[^/]+/board/discord-webhooks(?:/[^/]+(?:/test)?)?/?")
 
 cors_origins = [origin.strip() for origin in settings.cors_allow_origins.split(",") if origin.strip()]
 CONTEST_REMINDERS_PATH = f"/api{public.CONTEST_REMINDERS_PATH}"
@@ -174,6 +174,8 @@ def _audit_contest_id(path: str) -> str | None:
 
 def _audit_action(method: str, path: str) -> str:
     if DISCORD_WEBHOOK_AUDIT_PATH.fullmatch(path):
+        if path.rstrip("/").endswith("/test"):
+            return "Discord 질문 알림 테스트 발송"
         return {
             "POST": "Discord 질문 알림 추가",
             "PATCH": "Discord 질문 알림 수정",

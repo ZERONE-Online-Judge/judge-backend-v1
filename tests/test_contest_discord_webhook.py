@@ -128,3 +128,38 @@ def test_preview_question_does_not_enter_discord_queue(context, monkeypatch):
     question = post(c | {"member": auth})
     assert question.status_code == 200, question.text
     assert calls == []
+
+
+def test_webhook_test_uses_only_selected_destination_and_reports_failures(context, monkeypatch):
+    c = context
+    url = endpoint(c)
+    manager = operator(c, "posts_manager")
+    reader = operator(c, "notices_manager")
+    first = add_webhook(url, manager, "First", WEBHOOK).json()["data"]["webhook_id"]
+    second = add_webhook(url, manager, "Second", SECOND_WEBHOOK).json()["data"]["webhook_id"]
+    destinations = [url + "/" + key + "/test" for key in (first, second)]
+    calls = []
+
+    def receive(path, message):
+        calls.append((path, message))
+        return (404, None) if "234567890123456789" in path else (200, None)
+
+    monkeypatch.setattr(discord_webhooks, "_post", receive)
+    assert client.post(destinations[0], headers=reader).status_code == 403
+    assert client.post(destinations[0], headers=c["outsider"]).status_code == 403
+    assert calls == []
+
+    sent = client.post(destinations[0], headers=manager)
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["data"] == {"sent": True}
+    assert client.post(destinations[0], headers=manager).status_code == 429
+    invalid = client.post(destinations[1], headers=manager)
+    assert invalid.status_code == 422, invalid.text
+    assert invalid.json()["error"]["code"] == "board_discord_webhook_unavailable"
+    assert "sandbox-token_" not in invalid.text
+    assert [path for path, _ in calls] == [
+        "/api/v10" + value.removeprefix("https://discord.com/api") for value in (WEBHOOK, SECOND_WEBHOOK)
+    ]
+    assert all(message["allowed_mentions"] == {"parse": []} for _, message in calls)
+    assert all("알림 테스트" in message["content"] for _, message in calls)
+    assert len(client.get(url, headers=manager).json()["data"]["webhooks"]) == 2

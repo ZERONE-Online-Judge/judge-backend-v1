@@ -7,7 +7,7 @@ import json
 import logging
 import math
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from urllib.parse import quote, urlencode
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -39,6 +39,7 @@ MAX_WEBHOOKS = 10
 MAX_WEBHOOK_NAME = 80
 LEASE_SECONDS = 60
 REQUEST_TIMEOUT_SECONDS = 5
+TEST_INTERVAL_SECONDS = 10
 
 
 def _webhook_path(url: str) -> str | None:
@@ -135,6 +136,7 @@ def _rotate_endpoint(db: Session, row: Webhook, *, path: bytes, fingerprint: str
     row.endpoint_fingerprint = fingerprint
     row.generation = new_id()
     row.retry_not_before = None
+    row.test_not_before = None
 
 
 def update_settings(contest_id: str, webhook_id: str, *, name: str, webhook_url: str | None) -> dict[str, str]:
@@ -170,6 +172,56 @@ def delete_settings(contest_id: str, webhook_id: str) -> None:
         _require_webhook(db, contest_id, webhook_id)
         _delete_webhooks(db, [webhook_id])
         db.commit()
+
+
+def _stored_path(encrypted_url: str) -> str | None:
+    try:
+        path = _cipher().decrypt(encrypted_url.encode("ascii")).decode("ascii")
+    except (InvalidToken, UnicodeError):
+        return None
+    return path if _webhook_path(f"https://{DISCORD_HOST}{path}") == path else None
+
+
+def _delay_endpoint(db: Session, webhook_id: str, generation: str, retry_at: datetime) -> None:
+    db.execute(update(Webhook).where(Webhook.webhook_id == webhook_id,
+        Webhook.generation == generation,
+        or_(Webhook.retry_not_before.is_(None), Webhook.retry_not_before < retry_at),
+    ).values(retry_not_before=retry_at))
+
+
+def send_test_message(contest_id: str, webhook_id: str) -> None:
+    with SessionLocal() as db:
+        _require_contest(db, contest_id)
+        webhook = _require_webhook(db, contest_id, webhook_id)
+        path = _stored_path(webhook.encrypted_url)
+        if path is None:
+            raise AppError(422, "board_discord_webhook_invalid", "웹훅 URL을 다시 등록해 주세요.")
+        now = now_utc()
+        reserved = db.execute(update(Webhook).where(Webhook.webhook_id == webhook_id,
+            or_(Webhook.test_not_before.is_(None), Webhook.test_not_before <= now),
+            or_(Webhook.retry_not_before.is_(None), Webhook.retry_not_before <= now),
+        ).values(test_not_before=now + timedelta(seconds=TEST_INTERVAL_SECONDS))
+          .execution_options(synchronize_session=False))
+        if reserved.rowcount != 1:
+            raise AppError(429, "board_discord_webhook_test_wait", "잠시 후 테스트 발송을 다시 시도해 주세요.")
+        generation = webhook.generation
+        db.commit()
+
+    status, retry_after = _post(path, {
+        "content": "**ZOJ Discord 알림 테스트**\n이 채널에서 대회 게시판 질문 알림을 받을 수 있습니다.",
+        "allowed_mentions": {"parse": []},
+    })
+    if 200 <= status < 300:
+        return
+    if status == 429:
+        retry_at = now_utc() + timedelta(seconds=max(1, retry_after or TEST_INTERVAL_SECONDS))
+        with SessionLocal() as db:
+            _delay_endpoint(db, webhook_id, generation, retry_at)
+            db.commit()
+        raise AppError(429, "board_discord_webhook_rate_limited", "Discord가 발송을 제한했습니다. 잠시 후 다시 시도해 주세요.")
+    if status in {401, 403, 404}:
+        raise AppError(422, "board_discord_webhook_unavailable", "Discord에서 웹훅을 사용할 수 없습니다. 채널의 웹훅 URL을 확인해 주세요.")
+    raise AppError(502, "board_discord_webhook_test_failed", "Discord에 테스트 메시지를 보내지 못했습니다. 잠시 후 다시 시도해 주세요.")
 
 
 def enqueue_question(db: Session, question: ContestQuestionRow) -> None:
@@ -268,12 +320,9 @@ def _load_delivery(question_id: str, webhook_id: str, lease_id: str) -> tuple[st
     if row is None:
         return None
     contest_id, encrypted, contest_title, visibility, title, body, author, team = row
-    try:
-        path = _cipher().decrypt(encrypted.encode("ascii")).decode("ascii")
-    except (InvalidToken, UnicodeError):
+    path = _stored_path(encrypted)
+    if path is None:
         logger.warning("Cannot decode Discord webhook for contest %s", contest_id)
-        return None
-    if _webhook_path(f"https://{DISCORD_HOST}{path}") != path:
         return None
     return path, _message(contest_id, question_id, contest_title, title, body, author, team,
                           public=visibility == "public")
@@ -326,10 +375,7 @@ def process_next() -> bool:
                     if row is not None and row.generation == generation:
                         _delete_webhooks(db, [webhook_id])
                 else:
-                    db.execute(update(Webhook).where(Webhook.webhook_id == webhook_id,
-                        Webhook.generation == generation,
-                        or_(Webhook.retry_not_before.is_(None), Webhook.retry_not_before < retry_at),
-                    ).values(retry_not_before=retry_at))
+                    _delay_endpoint(db, webhook_id, generation, retry_at)
         if retryable and attempts < MAX_ATTEMPTS:
             db.execute(update(Delivery).where(*owned).values(
                 next_attempt_at=retry_at, lease_id=None,

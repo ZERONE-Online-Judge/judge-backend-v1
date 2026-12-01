@@ -558,6 +558,7 @@ class ContestDiscordWebhookRow(Base):
     endpoint_fingerprint: Mapped[str] = mapped_column(String(64))
     generation: Mapped[str] = mapped_column(String(36), default=new_id)
     retry_not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    test_not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
 
