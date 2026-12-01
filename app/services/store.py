@@ -2144,17 +2144,21 @@ class DbStore:
     ) -> dict | None:
         from app.orm_models import IdentityAccountRow
         identity = sso_identity or db.scalar(select(IdentityAccountRow).where(IdentityAccountRow.email == email.lower()))
+        membership_email = str(sso_identity.membership_email or email).lower() if sso_identity else email
         participant_contests = []
-        account = db.scalar(select(StaffAccountRow).where(StaffAccountRow.email == email))
+        account = db.scalar(select(StaffAccountRow).where(StaffAccountRow.email == membership_email))
         members = db.scalars(
             select(TeamMemberRow)
-            .where(func.lower(TeamMemberRow.email) == email.lower())
+            .where(func.lower(TeamMemberRow.email) == membership_email.lower())
             .order_by(TeamMemberRow.name)
         ).all()
         scopes = _staff(account).contest_scopes if account else {}
+        from app.services.service_permissions import contest_permissions
+        service_scopes = contest_permissions(sso_identity.permissions) if sso_identity else []
+        service_master = sso_identity.is_service_master if sso_identity else bool(account and account.is_service_master)
         related_ids = {member.contest_id for member in members} | set(scopes)
         contest_query = select(ContestRow).order_by(ContestRow.start_at)
-        if not account or not account.is_service_master:
+        if not service_scopes and not service_master:
             contest_query = contest_query.where(ContestRow.contest_id.in_(related_ids))
         contest_rows = {row.contest_id: row for row in db.scalars(contest_query)}
         contest_models = _contest_models(db, contest_rows.values())
@@ -2186,9 +2190,16 @@ class DbStore:
 
         operator_contests = []
         operator_session = None
-        if account:
-            display_name = account.display_name or display_name
-            scopes = _staff(account).contest_scopes
+        if scopes or service_scopes or service_master or (account and not sso_identity):
+            staff = _staff(account) if account else StaffAccount(
+                staff_account_id=sso_identity.account_id, email=membership_email,
+                display_name=sso_identity.display_name,
+            )
+            staff.service_permissions = sso_identity.permissions if sso_identity else []
+            staff.is_service_master = service_master
+            staff.contest_scopes = {cid: sorted(set(scopes.get(cid, []) + service_scopes)) for cid in contest_rows}
+            display_name = staff.display_name or display_name
+            scopes = staff.contest_scopes
             for contest_id, scope_list in sorted(scopes.items()):
                 if not scope_list:
                     continue
@@ -2196,7 +2207,7 @@ class DbStore:
                 if not contest:
                     continue
                 operator_contests.append({"contest": contest_models[contest.contest_id].model_dump(mode="json"), "scopes": sorted(set(scope_list))})
-            if account.is_service_master:
+            if staff.is_service_master:
                 for contest in contest_rows.values():
                     if any(item["contest"]["contest_id"] == contest.contest_id for item in operator_contests):
                         continue
@@ -2205,8 +2216,8 @@ class DbStore:
                 operator_session = {
                     "access_token": "",
                     "refresh_token": "",
-                    "staff": _staff(account).model_dump(mode="json"),
-                    "default_redirect": "/admin" if account.is_service_master else "/operator",
+                    "staff": staff.model_dump(mode="json"),
+                    "default_redirect": "/admin" if staff.is_service_master else "/operator",
                 }
 
         if not members and not operator_contests and not account and not identity:
@@ -2415,10 +2426,12 @@ class DbStore:
             if not session or _aware(session.access_expires_at) <= now_utc():
                 return None, None
             account_id = sso_client.verified_account_id(claims)
+            identity = claims.get("sso_identity")
+            membership_email = str(identity.membership_email or identity.email).lower() if identity else session.email.lower()
             member = db.scalar(
                 select(TeamMemberRow).join(ContestRow, ContestRow.contest_id == TeamMemberRow.contest_id).where(
                     TeamMemberRow.contest_id == contest_id,
-                    func.lower(TeamMemberRow.email) == session.email.lower(),
+                    func.lower(TeamMemberRow.email) == membership_email,
                 )
             )
             if not member:
@@ -2461,12 +2474,21 @@ class DbStore:
             )
             if not session or _aware(session.access_expires_at) <= now_utc():
                 return None
-            account = db.scalar(select(StaffAccountRow).where(StaffAccountRow.email == session.email))
-            if not account:
+            identity = claims.get("sso_identity")
+            email = str(identity.membership_email or identity.email).lower() if identity else session.email
+            account = db.scalar(select(StaffAccountRow).where(StaffAccountRow.email == email))
+            grants = identity.permissions if identity else []
+            service_master = identity.is_service_master if identity else bool(account and account.is_service_master)
+            local_operator = account is not None and (identity is None or bool(json.loads(account.contest_scopes or "{}")))
+            if not (service_master or local_operator or set(grants).intersection({"contest.admin.view", "contest.update"})):
                 return None
             if touch:
                 self._touch_session(db, session)
-            staff = _staff(account)
+            staff = _staff(account) if account else StaffAccount(
+                staff_account_id=identity.account_id, email=email, display_name=identity.display_name,
+            )
+            staff.service_permissions = grants
+            staff.is_service_master = service_master
             staff._sso_account_id = sso_client.verified_account_id(claims)
             return staff
 
@@ -2524,6 +2546,8 @@ class DbStore:
         identity = claims.get("sso_identity") if claims else None
         if sso_client.enabled() and (identity is None or identity.email.lower() != email.lower()):
             return None
+        if identity:
+            email = str(identity.membership_email or identity.email).lower()
         with self._session() as db:
             member = db.scalar(select(TeamMemberRow).join(ContestRow, ContestRow.contest_id == TeamMemberRow.contest_id).where(TeamMemberRow.contest_id == contest_id, func.lower(TeamMemberRow.email) == email.lower()))
             if not member:
@@ -2926,6 +2950,7 @@ class DbStore:
         self, contest_id: str, email: str, display_name: str,
         roles: list[str] | None = None, *, protected_master: bool = False, actor: StaffAccount | None = None,
     ) -> StaffAccount:
+        email = sso_client.membership_email(email)
         # Default is retained for internal/bootstrap callers; HTTP operator requests
         # always require an explicit validated role selection.
         # The legacy protected_master flag now requests full access; only the
@@ -3066,16 +3091,15 @@ class DbStore:
             current_actor = db.get(StaffAccountRow, actor.staff_account_id)
             scopes = json.loads(current_actor.contest_scopes or "{}").get(cid, []) if current_actor else []
             target_master = "contest.*" in json.loads(target.contest_scopes or "{}").get(cid, [])
-            if not current_actor or (not current_actor.is_service_master and (
-                "contest.*" not in scopes and (
-                    "contest.staff.manage" not in scopes or target_master or roles == ["master"]
-                )
-            )):
+            current_master = actor.is_service_master if actor.sso_account_id else bool(current_actor and current_actor.is_service_master)
+            manages_staff = "contest.staff.manage" in scopes and not target_master and roles != ["master"]
+            if not (current_master or "contest.*" in scopes or manages_staff):
                 raise permission_denied()
         if contest.owner_staff_account_id == target.staff_account_id and roles != ["master"]:
             raise AppError(409, "contest_owner_immutable", "대회 총괄은 강등하거나 제거할 수 없습니다. 먼저 다른 운영자에게 총괄을 위임해 주세요.")
 
-    def transfer_contest_owner(self, contest_id: str, target_email: str, actor: StaffAccount) -> list[StaffAccount]:
+    def transfer_contest_owner(self, contest_id: str, target_email: str, actor: StaffAccount,
+                               *, service_authorized: bool = False, target_name: str | None = None) -> list[StaffAccount]:
         with self._session() as db:
             contest = db.scalar(select(ContestRow).where(ContestRow.contest_id == contest_id)
                 .with_for_update().execution_options(populate_existing=True))
@@ -3092,19 +3116,45 @@ class DbStore:
             ).order_by(StaffAccountRow.staff_account_id).with_for_update()
                 .execution_options(populate_existing=True)).all()
             current_actor = next((a for a in accounts if a.staff_account_id == actor.staff_account_id), None)
-            if not current_actor or (not current_actor.is_service_master and previous_owner_id != current_actor.staff_account_id):
+            current_master = actor.is_service_master if actor.sso_account_id else bool(current_actor and current_actor.is_service_master)
+            current_owner = current_actor is not None and previous_owner_id == current_actor.staff_account_id
+            if not (service_authorized or current_master or current_owner):
                 raise AppError(403, "contest_owner_transfer_denied", "현재 대회 총괄 또는 서비스 마스터만 총괄을 변경할 수 있습니다.")
             previous = next((a for a in accounts if a.staff_account_id == previous_owner_id), None)
-            if not previous:
+            if not previous and not service_authorized:
                 raise AppError(409, "contest_owner_changed", "현재 총괄을 확인할 수 없습니다. 운영자 목록을 새로 확인해 주세요.")
             target = next((a for a in accounts if a.email.lower() == normalized_target), None)
-            if not target or target.is_service_master or not json.loads(target.contest_scopes or "{}").get(contest_id):
+            if not target and service_authorized:
+                try:
+                    with db.begin_nested():
+                        target = StaffAccountRow(email=normalized_target, display_name=target_name or normalized_target,
+                            is_service_master=False, permissions="", contest_scopes="{}", contest_roles="{}", protected_master_contests="[]")
+                        db.add(target)
+                        db.flush()
+                except IntegrityError:
+                    # Assignments to different contests can register the same
+                    # account concurrently. Keep the contest lock and reuse it.
+                    target = db.scalar(select(StaffAccountRow).where(
+                        func.lower(StaffAccountRow.email) == normalized_target,
+                    ).with_for_update().execution_options(populate_existing=True))
+            if not target or (not service_authorized and (
+                target.is_service_master or not json.loads(target.contest_scopes or "{}").get(contest_id)
+            )):
                 raise AppError(422, "contest_owner_target_invalid", "이 대회에 등록된 운영자를 선택해 주세요.")
-            if target is previous:
-                raise AppError(422, "contest_owner_target_invalid", "다른 운영자에게 위임해 주세요.")
             if self._contest_participant_email_conflicts(db, contest_id, [target.email]):
                 raise AppError(409, "contest_owner_target_invalid", "같은 대회의 참가자 계정에는 위임할 수 없습니다.")
+            if service_authorized and target.is_service_master:
+                # Core has already verified that the assignee is an active non-master.
+                target.is_service_master = False
+                if target is previous:
+                    db.commit()
+            if target is previous:
+                if service_authorized:
+                    return [_staff(target)]
+                raise AppError(422, "contest_owner_target_invalid", "다른 운영자에게 위임해 주세요.")
             for account, roles in [(previous, ["master"]), (target, ["owner"])]:
+                if account is None:
+                    continue
                 scopes = json.loads(account.contest_scopes or "{}")
                 selections = json.loads(account.contest_roles or "{}")
                 protected = [cid for cid in json.loads(account.protected_master_contests or "[]") if cid != contest_id]
@@ -3120,7 +3170,7 @@ class DbStore:
             if claimed.rowcount != 1:
                 raise AppError(409, "contest_owner_changed", "총괄이 이미 변경되었습니다. 운영자 목록을 새로 확인해 주세요.")
             db.commit()
-            return [_staff(previous), _staff(target)]
+            return [_staff(account) for account in (previous, target) if account is not None]
 
     def contest_operator_accounts(self, contest_id: str) -> list[StaffAccount]:
         with self._session() as db:
@@ -3136,7 +3186,7 @@ class DbStore:
             return bool(account and account.is_service_master)
 
     def accessible_contests_for_staff(self, account: StaffAccount) -> list[Contest]:
-        if account.is_service_master:
+        if account.is_service_master or "contest.admin.view" in account.service_permissions:
             return sorted(self.contests.values(), key=lambda item: item.start_at)
         contest_ids = {contest_id for contest_id, scopes in account.contest_scopes.items() if scopes}
         contests = [contest for contest_id, contest in self.contests.items() if contest_id in contest_ids]
@@ -3760,6 +3810,8 @@ class DbStore:
         leader_email: str,
         members: list[tuple[str, str]],
     ) -> ParticipantTeam:
+        leader_email = sso_client.membership_email(leader_email)
+        members = [(name, sso_client.membership_email(email)) for name, email in members]
         from app.services.participant_import import creation_issues, email_fields, load_state, ParticipantCreationError
         with self._session() as db:
             # Staff assignment takes this same contest lock, so participant
@@ -3991,6 +4043,7 @@ class DbStore:
         email: str,
         role: TeamMemberRole = TeamMemberRole.MEMBER,
     ) -> TeamMember | None:
+        email = sso_client.membership_email(email)
         with self._session() as db:
             team = db.get(ParticipantTeamRow, participant_team_id)
             if not team or team.contest_id != contest_id:
@@ -4029,6 +4082,8 @@ class DbStore:
         name: str | None = None,
         email: str | None = None,
     ) -> TeamMember | None:
+        if email is not None:
+            email = sso_client.membership_email(email)
         with self._session() as db:
             row = db.scalar(
                 select(TeamMemberRow).where(

@@ -26,6 +26,8 @@ class Identity(BaseModel):
     display_name: str = Field(min_length=1, max_length=120)
     handle: str | None = None
     is_service_master: bool = False
+    permissions: list[str] = Field(default_factory=list)
+    membership_email: EmailStr | None = None
     expires_at: int
 
 
@@ -61,6 +63,9 @@ def call(action: str, body: dict, *, timeout: float | None = None) -> dict:
         raise AppError(503, "sso_unavailable", "ZOJ SSO에 연결할 수 없습니다.") from error
     try:
         result = response.json()
+        if response.status_code in {401, 403} and result.get("error", {}).get("code") == "account_suspended":
+            raise AppError(401, "account_suspended", "이 계정은 이용이 정지되었습니다.",
+                           {"reason": result["error"].get("details", {}).get("reason", "")})
         if response.status_code in {401, 404}:
             code = result["error"]["code"]
             if code in {"authentication_required", "account_not_found"}:
@@ -100,6 +105,8 @@ def introspect(session_id: str) -> Identity | None:
     try:
         identity = _identity(call(f"sessions/{session_id}/introspect", {}))
     except AppError as error:
+        if error.code == "account_suspended":
+            raise
         if error.status_code in {401, 404}:
             return None
         raise
@@ -108,6 +115,19 @@ def introspect(session_id: str) -> Identity | None:
 
 def claims_for(identity: Identity) -> dict:
     return {"sso_session_id": identity.session_id, "sso_account_id": identity.account_id}
+
+
+def membership_email(email: str) -> str:
+    """Invitations made with a changed email still bind to the same account."""
+    if not enabled():
+        return email
+    try:
+        account = call("accounts/by-email", {"email": email})
+    except AppError as error:
+        if error.status_code == 404 and error.code == "account_not_found":
+            return email
+        raise
+    return str(account.get("membership_email") or account["email"]).lower()
 
 
 def verified_account_id(claims: dict) -> str | None:

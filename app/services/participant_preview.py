@@ -37,22 +37,26 @@ def _account_session(db, contest_id: str, access_token: str):
     ))
     if not session or _aware(session.access_expires_at) <= now_utc():
         return None
-    account = db.scalar(select(StaffAccountRow).where(func.lower(StaffAccountRow.email) == session.email.lower()))
+    identity = claims.get("sso_identity")
+    email = str(identity.membership_email or identity.email).lower() if identity else session.email.lower()
+    account = db.scalar(select(StaffAccountRow).where(func.lower(StaffAccountRow.email) == email))
     if not account:
         return None
     from app.services.authz import has_contest_permission
     from app.services.store import _staff
 
-    if not has_contest_permission(_staff(account), contest_id, PREVIEW_SCOPE):
+    staff = _staff(account)
+    if identity:
+        staff.is_service_master = identity.is_service_master
+    if not has_contest_permission(staff, contest_id, PREVIEW_SCOPE):
         return None
-    return account, session, verified_account_id(claims)
+    return staff, session, verified_account_id(claims)
 
 
 def preview_account(contest_id: str, access_token: str):
-    from app.services.store import _staff
     with SessionLocal() as db:
         pair = _account_session(db, contest_id, access_token)
-        return _staff(pair[0]) if pair else None
+        return pair[0] if pair else None
 
 
 def _identity(account, division, sso_account_id):

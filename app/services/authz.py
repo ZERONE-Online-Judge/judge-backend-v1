@@ -1,5 +1,4 @@
 import hmac
-
 from fastapi import Request
 
 from app.models import ContestStatus, StaffAccount
@@ -18,6 +17,8 @@ def bearer_token(request: Request) -> str | None:
 
 
 def require_staff(request: Request, *, read_only: bool = False) -> StaffAccount:
+    if request.headers.get("x-core-admin-session") is not None:
+        return require_service_master(request, "contest.admin.view", "contest.update")
     token = bearer_token(request)
     account = (store.get_staff_by_access_token(token, touch=False) if read_only else store.get_staff_by_access_token(token)) if token else None
     if not account and token:
@@ -27,7 +28,7 @@ def require_staff(request: Request, *, read_only: bool = False) -> StaffAccount:
     return account
 
 
-def require_service_master(request: Request) -> StaffAccount:
+def require_service_master(request: Request, *permissions: str) -> StaffAccount:
     central_session = request.headers.get("x-core-admin-session")
     if central_session is not None:
         from app.services import sso_client
@@ -37,23 +38,30 @@ def require_service_master(request: Request) -> StaffAccount:
         if len(key) < 32 or not hmac.compare_digest(token.encode(), key.encode()) or not sso_client.enabled():
             raise authentication_required("Core admin credentials are required.")
         identity = sso_client.inspect_cookie(central_session)
-        if not identity.is_service_master:
+        if not identity.is_service_master and not set(permissions).intersection(identity.permissions):
             raise permission_denied("Service master permission is required.")
         account = StaffAccount(staff_account_id=identity.account_id, email=identity.email,
-                               display_name=identity.display_name, is_service_master=True)
+                               display_name=identity.display_name, is_service_master=identity.is_service_master,
+                               service_permissions=identity.permissions)
+        account._sso_account_id = identity.account_id
         request.state.core_admin_actor = account
         return account
     account = require_staff(request)
-    if not account.is_service_master:
+    if not account.is_service_master and not set(permissions).intersection(account.service_permissions):
         raise permission_denied("Service master permission is required.")
     return account
 
 
 def has_contest_permission(account: StaffAccount, contest_id: str, permission: str) -> bool:
+    from app.services.service_permissions import contest_permissions
+
+    if permission in contest_permissions(account.service_permissions):
+        return True
     scopes = account.contest_scopes.get(contest_id, [])
     if (
         account.is_service_master or "contest.*" in scopes or permission in scopes
         or (permission == "contest.problem.view" and "contest.problem.review" in scopes)
+        or (permission == "contest.mail.logs.view" and "contest.audit.view" in scopes)
     ):
         return True
     if not scopes:
@@ -72,6 +80,16 @@ def is_contest_master(account: StaffAccount, contest_id: str) -> bool:
 
 def require_contest_staff(request: Request, contest_id: str, *permissions: str, read_only: bool = False) -> StaffAccount:
     account = require_staff(request, read_only=read_only)
+    if request.method not in {"GET", "HEAD"}:
+        # The global edit grant is for contest settings. Other writes keep
+        # requiring the corresponding role assignment in this contest.
+        path = getattr(request.scope.get("route"), "path", "")
+        is_settings = request.method == "PATCH" and path in {
+            "/api/operator/contests/{contest_id}/settings", "/api/admin/contests/{contest_id}",
+        }
+        account = account.model_copy(update={"service_permissions": [
+            grant for grant in account.service_permissions if is_settings and grant == "contest.update"
+        ]})
     if not is_contest_master(account, contest_id) and not any(
         has_contest_permission(account, contest_id, permission) for permission in (permissions or ("contest.view",))
     ):

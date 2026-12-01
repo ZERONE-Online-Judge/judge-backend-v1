@@ -52,6 +52,6 @@ def analytics(request: Request, response: Response,
     service: Literal["public", "contest", "operator", "admin"] | None = None,
     audience: Literal["all", "visitors", "staff", "anonymous", "signed_in"] = "all",
 ):
-    require_service_master(request)
+    require_service_master(request, "analytics.view")
     response.headers["Cache-Control"] = "private, no-store"
     return ok(request, usage_report(start, end, str(contest_id) if contest_id else None, service, audience))

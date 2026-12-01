@@ -4,20 +4,25 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from pydantic import BaseModel, EmailStr, Field, StrictBool, ConfigDict, field_validator, model_validator
+from sqlalchemy import func, select
 
+from app.routers.operator import ContestSettingsUpdateRequest, _contest_staff_payload
 from app.models import ContestAffiliationName, ContestStatus, ContestVisibility, JudgeNode, now_utc
+from app.orm_models import ContestRow, ServiceNoticeRow, StaffAccountRow
 from app.presentation_alerts import AlertMinutes, default_alert_minutes
 from app.settings import settings
 from app.services.authz import require_service_master
+from app.services.change_notices import ChangeNoticeRoute
 from app.services.contest_roles import title_for_roles
 from app.services.errors import AppError, not_found
 from app.services.mail_templates import absolute_url, format_korean_datetime, operator_assignment_mail, render_branded_email
 from app.services.mail_logs import list_mail_logs, mail_log_filters, mail_log_preview
 from app.services.responses import ok, page
+from app.services.service_permissions import has_service_permission
 from app.services.store import SERVICE_MASTER_OPERATOR_ERROR, store
 from app.services import admin_editor_jobs
 
-router = APIRouter(tags=["admin"])
+router = APIRouter(tags=["admin"], route_class=ChangeNoticeRoute)
 
 
 @router.get("/admin/judge/editor-jobs")
@@ -30,7 +35,7 @@ async def editor_jobs(
     category: admin_editor_jobs.JobCategory = "all",
     status: admin_editor_jobs.JobStatus = "all",
 ):
-    account = require_service_master(request)
+    account = require_service_master(request, "judge.queue.view")
     response.headers["Cache-Control"] = "no-store"
     return ok(request, await admin_editor_jobs.read(str(account.email), page=page, page_size=page_size,
         q=q, kind=kind, category=category, status=status))
@@ -41,7 +46,7 @@ async def editor_job(
     request: Request, response: Response,
     job_id: str = Path(pattern=r"^[a-f0-9]{32}$"),
 ):
-    account = require_service_master(request)
+    account = require_service_master(request, "judge.queue.view")
     response.headers["Cache-Control"] = "no-store"
     return ok(request, await admin_editor_jobs.read(str(account.email), job_id=job_id))
 
@@ -96,6 +101,20 @@ def _pending_queue_ranks(jobs: dict | None = None) -> dict[str, int]:
 
 def _submission_queue_position(submission_id: str, jobs: dict | None = None) -> int | None:
     return _pending_queue_ranks(jobs).get(submission_id)
+
+
+def _admin_judge_submission_payload(submission, actor, *, include_source: bool = False) -> dict:
+    exclude = set() if actor.is_service_master else {"judge_message", "compile_message"}
+    if not has_service_permission(actor, "users.view"):
+        exclude.add("submitted_by_email")
+    payload = submission.model_dump(mode="json", exclude=exclude)
+    if not include_source or not actor.is_service_master:
+        payload["source_code"] = None
+    return payload
+
+
+def _admin_judge_job_payload(job, actor):
+    return job.model_dump(mode="json", exclude=set() if actor.is_service_master else {"lease_token"}) if job else None
 
 
 class ContestCreateRequest(BaseModel):
@@ -185,7 +204,7 @@ def admin_user_detail(request: Request, email: str = Query(min_length=1, max_len
 
 @router.get("/admin/dashboard")
 async def dashboard(request: Request):
-    require_service_master(request)
+    require_service_master(request, "overview.view")
     jobs = store.judge_jobs
     node_payloads = [_node_with_activity(node, jobs) for node in store.judge_nodes.values()]
     return ok(
@@ -202,7 +221,7 @@ async def dashboard(request: Request):
 
 @router.get("/admin/mail-usage")
 def admin_mail_usage(request: Request, response: Response):
-    require_service_master(request)
+    require_service_master(request, "mail.delivery.view")
     from app.services.resend_usage import mail_usage
     response.headers["Cache-Control"] = "no-store"
     return ok(request, mail_usage())
@@ -210,14 +229,27 @@ def admin_mail_usage(request: Request, response: Response):
 
 @router.get("/admin/contests")
 async def admin_contests(request: Request):
-    require_service_master(request)
+    require_service_master(request, "contest.view")
     return page(request, [contest.model_dump(mode="json") for contest in store.contests.values()])
 
 
 @router.post("/admin/contests")
 async def create_contest(payload: ContestCreateRequest, request: Request):
-    require_service_master(request)
-    if payload.operator_email and store.is_service_master_email(str(payload.operator_email)):
+    account = require_service_master(request, "contest.create")
+    operator_email = str(payload.operator_email) if payload.operator_email else None
+    if operator_email and not has_service_permission(account, "contest.owner.assign"):
+        raise AppError(403, "permission_denied", "대회 총괄 배정 권한이 필요합니다.")
+    if operator_email and not account.is_service_master:
+        from app.services import sso_client
+        try:
+            target = sso_client.call("accounts/by-email", {"email": operator_email})
+        except AppError as error:
+            if error.code != "account_not_found":
+                raise
+            raise AppError(422, "contest_owner_target_invalid", "등록된 ZOJ 계정을 선택해 주세요.") from error
+        if target.get("is_service_master") or target.get("suspended") or target.get("suspended_at"):
+            raise AppError(409, "contest_owner_target_invalid", "해당 계정은 대회 총괄로 배정할 수 없습니다.")
+    if operator_email and store.is_service_master_email(operator_email):
         raise AppError(409, "service_master_operator_immutable", "서비스 마스터는 모든 대회 권한을 자동으로 가지므로 대회 운영자로 추가할 수 없습니다.")
     contest = store.create_contest(
         payload.title,
@@ -237,9 +269,10 @@ async def create_contest(payload: ContestCreateRequest, request: Request):
         presentation_freeze_alert_minutes=payload.presentation_freeze_alert_minutes,
         presentation_end_alert_minutes=payload.presentation_end_alert_minutes,
     )
-    if payload.operator_email:
+    if operator_email:
         try:
-            operator = store.upsert_contest_operator(contest.contest_id, str(payload.operator_email), payload.operator_display_name or str(payload.operator_email), protected_master=True)
+            operator = store.upsert_contest_operator(contest.contest_id, operator_email,
+                payload.operator_display_name or operator_email, protected_master=True)
         except ValueError as exc:
             message = str(exc)
             if message == SERVICE_MASTER_OPERATOR_ERROR:
@@ -257,7 +290,7 @@ async def create_contest(payload: ContestCreateRequest, request: Request):
         )
         store.enqueue_mail(
             "contest_operator_assigned",
-            str(payload.operator_email),
+            operator_email,
             content.subject,
             content.body_text,
             content.body_html,
@@ -266,9 +299,64 @@ async def create_contest(payload: ContestCreateRequest, request: Request):
     return ok(request, contest.model_dump(mode="json"))
 
 
+@router.get("/admin/contests/lookup")
+async def admin_contest_lookup(request: Request):
+    actor = require_service_master(request, "contest.view", "contest.owner.assign", "contest.admin.view", "contest.update", "contest.delete")
+    can_assign_owner = has_service_permission(actor, "contest.owner.assign")
+    contests = store.contests
+    owner_names = {}
+    if can_assign_owner:
+        with store._session() as db:
+            owner_names = dict(db.execute(select(ContestRow.contest_id, StaffAccountRow.display_name)
+                .join(StaffAccountRow, StaffAccountRow.staff_account_id == ContestRow.owner_staff_account_id)).all())
+    return page(request, [
+        {"contest_id": c.contest_id, "title": c.title, "status": c.status.value,
+         **({"owner_name": owner_names.get(c.contest_id)} if can_assign_owner else {})}
+        for c in contests.values()
+    ])
+
+
+@router.get("/admin/contests/{contest_id}")
+async def admin_contest_detail(contest_id: str, request: Request):
+    require_service_master(request, "contest.admin.view", "contest.update")
+    contest = store.get_contest(contest_id)
+    if not contest or store.is_contest_deleted(contest_id):
+        raise not_found()
+    return ok(request, contest.model_dump(mode="json"))
+
+
+@router.patch("/admin/contests/{contest_id}")
+async def admin_contest_update(contest_id: str, payload: ContestSettingsUpdateRequest, request: Request):
+    require_service_master(request, "contest.update")
+    from app.routers.operator import update_contest_settings
+    return await update_contest_settings(contest_id, payload, request)
+
+
+class ContestOwnerAssignment(BaseModel):
+    account_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+
+
+@router.put("/admin/contests/{contest_id}/owner")
+async def admin_contest_owner(contest_id: str, payload: ContestOwnerAssignment, request: Request):
+    actor = require_service_master(request, "contest.owner.assign")
+    from app.services import sso_client
+    identity = sso_client.call(f"accounts/{payload.account_id}", {})
+    if identity.get("account_id") != payload.account_id:
+        raise AppError(503, "sso_unavailable", "공통 계정 응답을 확인할 수 없습니다.")
+    if identity.get("is_service_master"):
+        raise AppError(409, "service_master_operator_immutable", "서비스 마스터는 대회 총괄로 배정할 수 없습니다.")
+    if identity.get("suspended") or identity.get("suspended_at"):
+        raise AppError(409, "contest_owner_target_invalid", "정지된 계정은 대회 총괄로 배정할 수 없습니다.")
+    email = identity.get("membership_email") or identity["email"]
+    accounts = store.transfer_contest_owner(contest_id, email, actor,
+        service_authorized=True, target_name=identity.get("display_name") or identity.get("handle") or email)
+    return ok(request, {"account_id": payload.account_id,
+                        "operators": [_contest_staff_payload(item, contest_id) for item in accounts]})
+
+
 @router.get("/admin/contests/{contest_id}/divisions")
 async def admin_contest_divisions(contest_id: str, request: Request):
-    require_service_master(request)
+    require_service_master(request, "contest.view")
     if contest_id not in store.contests:
         raise not_found()
     return ok(
@@ -282,14 +370,14 @@ async def admin_contest_divisions(contest_id: str, request: Request):
 
 @router.delete("/admin/contests/{contest_id}")
 def remove_contest(contest_id: str, payload: ContestDeleteRequest, request: Request):
-    require_service_master(request)
+    require_service_master(request, "contest.delete")
     from app.services.contest_deletion import delete_contest
     return ok(request, delete_contest(contest_id, payload.confirm_title))
 
 
 @router.post("/admin/contests/{contest_id}/divisions")
 async def create_contest_division(contest_id: str, payload: ContestDivisionCreateRequest, request: Request):
-    require_service_master(request)
+    require_service_master(request, "contest.update")
     try:
         division = store.create_contest_division(contest_id, payload.code, payload.name, payload.description, payload.display_order)
     except ValueError as exc:
@@ -338,31 +426,48 @@ async def service_managers(request: Request):
 
 @router.get("/admin/service-notices")
 async def admin_service_notices(request: Request):
-    require_service_master(request)
+    require_service_master(request, "notices.view")
     notices = [notice.model_dump(mode="json") for notice in store.service_notices.values()]
     notices.sort(key=lambda item: item.get("published_at", ""), reverse=True)
     return page(request, notices)
 
 
+@router.get("/admin/service-notices/lookup")
+def admin_service_notice_lookup(request: Request, q: str = Query(default="", max_length=200),
+                                limit: int = Query(default=20, ge=1, le=50)):
+    require_service_master(request, "notices.update", "notices.delete")
+    query = select(ServiceNoticeRow.service_notice_id, ServiceNoticeRow.title, ServiceNoticeRow.published_at)
+    if term := q.strip().lower():
+        query = query.where(
+            func.lower(ServiceNoticeRow.title).contains(term, autoescape=True)
+            | (ServiceNoticeRow.service_notice_id == term)
+        )
+    with store._session() as db:
+        rows = db.execute(query.order_by(ServiceNoticeRow.published_at.desc(),
+            ServiceNoticeRow.service_notice_id).limit(limit)).mappings().all()
+        return page(request, [dict(row) for row in rows], limit=limit)
+
+
 @router.post("/admin/service-notices")
 async def create_service_notice(payload: ServiceNoticeCreateRequest, request: Request):
-    require_service_master(request)
+    require_service_master(request, "notices.create")
     notice = store.create_service_notice(payload.title, payload.summary, payload.body, payload.emergency)
     return ok(request, notice.model_dump(mode="json"))
 
 
 @router.patch("/admin/service-notices/{notice_id}")
 async def update_service_notice(notice_id: str, payload: ServiceNoticeUpdateRequest, request: Request):
-    require_service_master(request)
+    actor = require_service_master(request, "notices.update")
     notice = store.update_service_notice(notice_id, **payload.model_dump(exclude_unset=True))
     if not notice:
         raise AppError(404, "not_found", "Service notice was not found.")
-    return ok(request, notice.model_dump(mode="json"))
+    exclude = set() if has_service_permission(actor, "notices.view") else {"summary", "body"}
+    return ok(request, notice.model_dump(mode="json", exclude=exclude))
 
 
 @router.delete("/admin/service-notices/{notice_id}")
 async def delete_service_notice(notice_id: str, request: Request):
-    require_service_master(request)
+    require_service_master(request, "notices.delete")
     deleted = store.delete_service_notice(notice_id)
     if not deleted:
         raise AppError(404, "not_found", "Service notice was not found.")
@@ -371,7 +476,7 @@ async def delete_service_notice(notice_id: str, request: Request):
 
 @router.get("/admin/contact-inquiries")
 async def admin_contact_inquiries(request: Request):
-    require_service_master(request)
+    require_service_master(request, "inquiries.view")
     inquiries = [item.model_dump(mode="json") for item in store.contact_inquiries.values()]
     inquiries.sort(key=lambda item: item.get("created_at", ""), reverse=True)
     return page(request, inquiries)
@@ -386,7 +491,7 @@ def admin_audit_logs(
     limit: int = 100,
     cursor: str | None = None,
 ):
-    require_service_master(request)
+    require_service_master(request, "audit_log.view")
     safe_scope = scope if scope in {"admin", "operator"} else None
     logs, next_cursor, total_count = store.list_operational_audit_logs(
         scope=safe_scope,
@@ -414,7 +519,7 @@ def admin_access_logs(
     limit: int = 100,
     cursor: str | None = None,
 ):
-    require_service_master(request)
+    require_service_master(request, "access_log.view")
     safe_scope = account_scope if account_scope in {"general", "participant"} else None
     logs, next_cursor, total_count = store.list_access_logs(
         account_scope=safe_scope,
@@ -435,13 +540,13 @@ def admin_access_logs(
 
 @router.get("/admin/access-log-stats")
 def admin_access_log_stats(request: Request, contest_id: str | None = None):
-    require_service_master(request)
+    require_service_master(request, "access_log.view")
     return ok(request, store.access_log_stats(contest_id=contest_id or None))
 
 
 @router.post("/admin/contact-inquiries/{inquiry_id}/answer")
 async def answer_contact_inquiry(inquiry_id: str, payload: ContactInquiryAnswerRequest, request: Request):
-    account = require_service_master(request)
+    account = require_service_master(request, "inquiries.update")
     answer_body = payload.answer_body.strip()
     if not answer_body:
         raise AppError(422, "validation_error", "Answer body is required.")
@@ -485,7 +590,10 @@ async def answer_contact_inquiry(inquiry_id: str, payload: ContactInquiryAnswerR
             ],
         ),
     )
-    return ok(request, inquiry.model_dump(mode="json"))
+    visible = None if has_service_permission(account, "inquiries.view") else {
+        "contact_inquiry_id", "title", "status", "answered_at",
+    }
+    return ok(request, inquiry.model_dump(mode="json", include=visible))
 
 
 @router.get("/admin/judge/dashboard")
@@ -496,7 +604,8 @@ async def judge_dashboard(
     limit: int = 50,
     cursor: str | None = None,
 ):
-    require_service_master(request)
+    actor = require_service_master(request, "judge.server.view")
+    can_read_queue = has_service_permission(actor, "judge.queue.view")
     jobs = list(store.judge_jobs.values())
     jobs_by_id = {job.judge_job_id: job for job in jobs}
     from app.services import editor_execution
@@ -504,14 +613,14 @@ async def judge_dashboard(
     node_payloads = [_node_with_activity(node, jobs_by_id, editor_stats["running_by_node"].get(node.judge_node_id, 0)) for node in store.judge_nodes.values()]
     queue_payload: list[dict] = []
     queue_page = {"limit": max(1, min(limit, 300)), "next_cursor": None}
-    if include_queue:
+    if include_queue and can_read_queue:
         allowed = {token.strip() for token in status_filter.split(",") if token.strip()}
         if not allowed:
             allowed = {"pending", "running"}
         filtered = [job for job in jobs if job.status in allowed]
         filtered.sort(key=lambda item: item.created_at, reverse=True)
         queue_slice, next_cursor = _page_slice(filtered, limit, cursor)
-        queue_payload = [job.model_dump(mode="json") for job in queue_slice]
+        queue_payload = [_admin_judge_job_payload(job, actor) for job in queue_slice]
         queue_page["next_cursor"] = next_cursor
     return ok(
         request,
@@ -525,7 +634,7 @@ async def judge_dashboard(
                 "running_count": len([job for job in jobs if job.status == "running"]) + editor_stats["running_count"],
                 "editor_running_count": editor_stats["running_count"],
                 "succeeded_count": len([job for job in jobs if job.status == "succeeded"]),
-            },
+            } if can_read_queue else {},
         },
     )
 
@@ -537,7 +646,7 @@ async def judge_node_logs(
     limit: int = 200,
     cursor: str | None = None,
 ):
-    require_service_master(request)
+    require_service_master(request, "judge.server.view")
     result = store.list_judge_agent_logs(node_id, limit=limit, cursor=cursor)
     if result is None:
         raise not_found()
@@ -561,7 +670,8 @@ async def judge_submissions(
     contest_id: str | None = None,
     division_id: str | None = None,
 ):
-    require_service_master(request)
+    actor = require_service_master(request, "judge.queue.view")
+    include_source = include_source and actor.is_service_master
     latest, next_cursor, total_count = store.list_submissions(
         contest_id=contest_id,
         division_id=division_id,
@@ -597,11 +707,9 @@ async def judge_submissions(
         job = job_by_submission_id.get(submission.submission_id)
         node = nodes.get(job.assigned_node_id) if job and job.assigned_node_id else None
         case_count = testcase_counts.get(submission.problem_id, 0)
-        submission_payload = submission.model_dump(mode="json")
+        submission_payload = _admin_judge_submission_payload(submission, actor, include_source=include_source)
         submission_payload["queue_position"] = queue_rank_by_submission_id.get(submission.submission_id)
         submission_payload["source_code_length"] = source_lengths.get(submission.submission_id, 0)
-        if not include_source:
-            submission_payload["source_code"] = None
         data.append(
             {
                 "submission": submission_payload,
@@ -615,8 +723,9 @@ async def judge_submissions(
                     "memory_limit_mb": problem.memory_limit_mb,
                 } if problem else None,
                 "team": {"participant_team_id": team.participant_team_id, "team_name": team.team_name} if team else None,
-                "member": {"team_member_id": member.team_member_id, "name": member.name, "email": member.email} if member else None,
-                "judge_job": job.model_dump(mode="json") if job else None,
+                "member": {"team_member_id": member.team_member_id, "name": member.name,
+                           "email": member.email if has_service_permission(actor, "users.view") else None} if member else None,
+                "judge_job": _admin_judge_job_payload(job, actor),
                 "judge_node": node.model_dump(mode="json") if node else None,
                 "active_testcase_count": case_count,
                 "queue_position": queue_rank_by_submission_id.get(submission.submission_id),
@@ -634,7 +743,7 @@ async def judge_submissions(
 
 @router.get("/admin/judge/submissions/{submission_id}")
 async def judge_submission_detail(submission_id: str, request: Request):
-    require_service_master(request)
+    actor = require_service_master(request, "judge.queue.view")
     submission = store.get_submission(submission_id)
     if not submission:
         raise not_found()
@@ -665,7 +774,7 @@ async def judge_submission_detail(submission_id: str, request: Request):
         request,
         {
             "submission": {
-                **submission.model_dump(mode="json"),
+                **_admin_judge_submission_payload(submission, actor, include_source=True),
                 "queue_position": queue_position,
                 "source_code_length": len((submission.source_code or "").encode("utf-8")),
             },
@@ -679,8 +788,9 @@ async def judge_submission_detail(submission_id: str, request: Request):
                 "memory_limit_mb": problem.memory_limit_mb,
             } if problem else None,
             "team": {"participant_team_id": team.participant_team_id, "team_name": team.team_name} if team else None,
-            "member": {"team_member_id": member.team_member_id, "name": member.name, "email": member.email} if member else None,
-            "judge_job": job.model_dump(mode="json") if job else None,
+            "member": {"team_member_id": member.team_member_id, "name": member.name,
+                       "email": member.email if has_service_permission(actor, "users.view") else None} if member else None,
+            "judge_job": _admin_judge_job_payload(job, actor),
             "judge_node": node.model_dump(mode="json") if node else None,
             "active_testcase_count": case_count,
             "queue_position": queue_position,
@@ -695,7 +805,7 @@ async def judge_submission_status_wait(
     wait_seconds: float = 2.0,
     poll_interval_seconds: float = 0.25,
 ):
-    require_service_master(request)
+    actor = require_service_master(request, "judge.queue.view")
     submission = store.get_submission(submission_id, include_source=False)
     if not submission:
         raise not_found()
@@ -707,35 +817,34 @@ async def judge_submission_status_wait(
         if not updated:
             raise not_found()
         if updated.status not in {"waiting", "preparing", "judging"}:
-            payload = updated.model_dump(mode="json")
+            payload = _admin_judge_submission_payload(updated, actor)
             payload["queue_position"] = _submission_queue_position(submission_id)
-            payload["source_code"] = None
             return ok(request, payload)
         await asyncio.sleep(poll)
     latest = store.get_submission(submission_id, include_source=False)
     if not latest:
         raise not_found()
-    payload = latest.model_dump(mode="json")
+    payload = _admin_judge_submission_payload(latest, actor)
     payload["queue_position"] = _submission_queue_position(submission_id)
-    payload["source_code"] = None
     return ok(request, payload)
 
 
 @router.get("/admin/mail-queue")
 async def mail_queue(request: Request):
-    require_service_master(request)
-    return page(request, [mail.model_dump(mode="json") for mail in store.mail_queue.values()])
+    actor = require_service_master(request, "mail.delivery.view")
+    exclude = set() if actor.is_service_master else {"body_text", "body_html", "subject", "recipient_email"}
+    return page(request, [mail.model_dump(mode="json", exclude=exclude) for mail in store.mail_queue.values()])
 
 
 @router.get("/admin/mail-logs/{mail_id}/preview")
 def admin_mail_preview(mail_id: str, request: Request):
-    require_service_master(request)
+    require_service_master(request, "mail.logs.view")
     return ok(request, mail_log_preview(mail_id))
 
 
 @router.get("/admin/mail-logs")
 async def admin_mail_logs(request: Request, filters: dict = Depends(mail_log_filters), contest_id: str | None = None):
-    require_service_master(request)
+    require_service_master(request, "mail.logs.view")
     logs, next_cursor, total = list_mail_logs(contest_id=contest_id or None, **filters)
     return page(request, logs, next_cursor=next_cursor, limit=filters["limit"], total_count=total, current_cursor=filters["cursor"])
 
@@ -754,7 +863,7 @@ class NodeWorkloadsRequest(BaseModel):
 
 @router.patch("/admin/judge/nodes/{node_id}/workloads")
 async def update_node_workloads(node_id: str, payload: NodeWorkloadsRequest, request: Request):
-    require_service_master(request)
+    require_service_master(request, "judge.server.update")
     from sqlalchemy import select
     from app.orm_models import JudgeNodeRow
     def save():

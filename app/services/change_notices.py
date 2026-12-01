@@ -91,6 +91,8 @@ def _target(request):
     path = request.scope.get("route").path.removeprefix("/api")
     if request.method == "PATCH" and path == "/operator/contests/{contest_id}/settings":
         return "settings"
+    if request.method == "PATCH" and path == "/admin/contests/{contest_id}":
+        return "admin_settings"
     prefix = "/operator/contests/{contest_id}/problems/{problem_id}"
     if request.method == "PATCH" and path == prefix:
         return "problem"
@@ -177,22 +179,26 @@ class ChangeNoticeRoute(APIRoute):
             target = _target(request)
             if not target:
                 return await original(request)
-            from app.services.authz import require_contest_staff
+            from app.services.authz import require_contest_staff, require_service_master
             from app.services.store import store
             cid = request.path_params["contest_id"]
             # Check scope before locking or exposing any change details.
-            permissions = ("contest.problem.manage",) if target != "settings" else ()
-            account = require_contest_staff(request, cid, *permissions)
+            is_problem = target not in {"settings", "admin_settings"}
+            if target == "admin_settings":
+                account = require_service_master(request, "contest.update")
+            else:
+                permissions = ("contest.problem.manage",) if is_problem else ()
+                account = require_contest_staff(request, cid, *permissions)
             with atomic_request_database() as db:
                 row = db.scalar(select(ContestRow).where(ContestRow.contest_id == cid).with_for_update())
                 if row is None:
                     raise not_found()
-                if target != "settings":
+                if is_problem:
                     db.scalar(select(ProblemRow).where(ProblemRow.problem_id == request.path_params["problem_id"],
                         ProblemRow.contest_id == cid).with_for_update())
                     contest = store.get_contest(cid)
                     await _confirm_problem(request, contest)
-                token = _live_problem.set(cid if target != "settings" else None)
+                token = _live_problem.set(cid if is_problem else None)
                 try:
                     response = await original(request)
                     notice = getattr(request.state, "change_notice", None)

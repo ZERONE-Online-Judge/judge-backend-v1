@@ -39,13 +39,13 @@ DISCORD_WEBHOOK_PATH = DISCORD_WEBHOOKS_PATH + "/{webhook_id}"
 
 @router.get("/operator/contests/{contest_id}/mail-logs/{mail_id}/preview")
 def operator_mail_preview(contest_id: str, mail_id: str, request: Request):
-    require_contest_staff(request, contest_id, "contest.audit.view")
+    require_contest_staff(request, contest_id, "contest.mail.logs.view")
     return ok(request, mail_log_preview(mail_id, contest_id=contest_id))
 
 
 @router.get("/operator/contests/{contest_id}/mail-logs")
 async def operator_mail_logs(contest_id: str, request: Request, filters: dict = Depends(mail_log_filters)):
-    require_contest_staff(request, contest_id, "contest.audit.view")
+    require_contest_staff(request, contest_id, "contest.mail.logs.view")
     if contest_id not in store.contests:
         raise not_found()
     logs, next_cursor, total = list_mail_logs(contest_id=contest_id, **filters)
@@ -767,7 +767,7 @@ async def update_contest_settings(contest_id: str, payload: ContestSettingsUpdat
 
 @router.get("/operator/contests/{contest_id}/operators")
 async def contest_operators(contest_id: str, request: Request):
-    require_contest_staff(request, contest_id, "contest.staff.manage")
+    require_contest_staff(request, contest_id, "contest.staff.view", "contest.staff.manage")
     if contest_id not in store.contests:
         raise not_found()
     return page(request, [_contest_staff_payload(account, contest_id) for account in store.contest_operator_accounts(contest_id)])
@@ -1799,7 +1799,7 @@ async def delete_problem_asset(contest_id: str, problem_id: str, asset_id: str, 
 
 @router.get("/operator/contests/{contest_id}/problems/{problem_id}/testcase-sets")
 async def testcase_sets(contest_id: str, problem_id: str, request: Request):
-    require_contest_staff(request, contest_id, "contest.problem.manage")
+    require_contest_staff(request, contest_id, "contest.problem.manage", "contest.testcase.view")
     try:
         items = store.testcase_sets_for_problem(
             contest_id,
@@ -1813,7 +1813,7 @@ async def testcase_sets(contest_id: str, problem_id: str, request: Request):
 
 @router.get("/operator/contests/{contest_id}/problems/{problem_id}/package-status")
 async def package_status(contest_id: str, problem_id: str, request: Request):
-    require_contest_staff(request, contest_id, "contest.problem.manage")
+    require_contest_staff(request, contest_id, "contest.problem.manage", "contest.problem.resource.view")
     try:
         return ok(request, _problem_package_status(contest_id, problem_id))
     except ValueError:

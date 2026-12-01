@@ -249,7 +249,8 @@ def test_concurrent_refreshes_share_one_upstream_read(upstream):
 def test_route_authorizes_before_provider_and_prevents_browser_cache(upstream, monkeypatch):
     # Keep the real authz check; isolated tokens avoid unrelated login/email work.
     monkeypatch.setattr(store, "get_staff_by_access_token", lambda token:
-                        SimpleNamespace(is_service_master=token == "master") if token in {"master", "operator"} else None)
+                        SimpleNamespace(is_service_master=token == "master", service_permissions=[])
+                        if token in {"master", "operator"} else None)
     monkeypatch.setattr(store, "get_staff_by_general_access_token", lambda token: None)
     app = FastAPI()
     @app.middleware("http")

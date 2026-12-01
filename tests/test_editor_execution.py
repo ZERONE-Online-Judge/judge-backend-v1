@@ -233,7 +233,7 @@ def test_idempotent_submission_rejects_changed_files_and_unsigned_requests(execu
 def test_policy_requires_service_master_and_at_least_one_scope(execution_db, monkeypatch):
     n=ready_node(); path=f'/api/admin/judge/nodes/{n}/workloads'
     assert client.patch(path,json={'allow_zoj':True,'allow_editor':False}).status_code in {401,403}
-    monkeypatch.setattr(admin,'require_service_master',lambda request: None)
+    monkeypatch.setattr(admin,'require_service_master',lambda request, *scopes: None)
     assert client.patch(path,json={'allow_zoj':False,'allow_editor':False}).status_code == 422
     assert client.patch(path,json={'allow_zoj':'false','allow_editor':True}).status_code == 422
     assert client.patch(path,json={'allow_zoj':False,'allow_editor':True}).status_code == 200

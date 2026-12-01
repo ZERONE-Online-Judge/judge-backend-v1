@@ -249,7 +249,7 @@ def test_admin_assignment_mail_identifies_protected_master_and_unknown_schedule(
     from app.settings import settings
 
     monkeypatch.setattr(admin, "store", isolated_store)
-    monkeypatch.setattr(admin, "require_service_master", lambda *args: None)
+    monkeypatch.setattr(admin, "require_service_master", lambda *args: SimpleNamespace(is_service_master=True))
     monkeypatch.setattr(settings, "public_base_url", "https://zoj.kr")
     request = SimpleNamespace(state=SimpleNamespace(request_id="mail-test"))
     if operation == "create_contest":

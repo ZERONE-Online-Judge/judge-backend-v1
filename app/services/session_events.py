@@ -84,7 +84,10 @@ def active_session_watches(watches: set[SessionWatch], check_sso: bool = True) -
     for session_id, linked in bound.items():
         try:
             identity = sso_client.introspect(session_id)
-        except AppError:
+        except AppError as error:
+            if error.code == "account_suspended":
+                active.difference_update(linked)
+                continue
             # A temporary outage does not sign the browser out. Authorization
             # on individual API requests still consults SSO independently.
             logger.warning("SSO session status check unavailable; retrying")

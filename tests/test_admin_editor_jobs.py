@@ -39,7 +39,8 @@ def client(monkeypatch):
     monkeypatch.setattr(settings, "editor_ca_file", None)
     monkeypatch.setattr(settings, "app_env", "production")
     monkeypatch.setattr(store, "get_staff_by_access_token", lambda token:
-        SimpleNamespace(is_service_master=token == "master", email=MASTER) if token in {"master", "operator"} else None)
+        SimpleNamespace(is_service_master=token == "master", email=MASTER, service_permissions=[])
+        if token in {"master", "operator"} else None)
     monkeypatch.setattr(store, "get_staff_by_general_access_token", lambda token: None)
     app = FastAPI()
     @app.middleware("http")

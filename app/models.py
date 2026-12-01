@@ -105,6 +105,7 @@ class StaffAccount(BaseModel):
     email: EmailStr
     display_name: str
     is_service_master: bool = False
+    service_permissions: list[str] = Field(default_factory=list)
     permissions: list[str] = Field(default_factory=list)
     contest_scopes: dict[str, list[str]] = Field(default_factory=dict)
     contest_roles: dict[str, list[str]] = Field(default_factory=dict)

@@ -10,10 +10,12 @@ import time
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from app.database import SessionLocal
+from app.models import StaffAccount
 from app.orm_models import EditorNonceRow, StaffAccountRow
 from app.settings import settings
 from app.services.authz import has_contest_permission
 from app.services.errors import AppError
+from app.services import sso_client
 from app.services.store import _staff
 
 
@@ -53,13 +55,28 @@ def identity(request, *, secret_override=None, purpose="zoj-editor-v1", consume_
 
 
 def staff(db, email, contest_id=None, lock=False):
+    identity = None
+    if sso_client.enabled():
+        try:
+            identity = sso_client.call("accounts/by-email", {"email": email})
+        except AppError as error:
+            if error.code != "account_not_found":
+                raise
+            raise AppError(403, "editor_account_not_operator", "등록된 ZOJ 계정을 확인할 수 없습니다.") from error
+        if identity.get("suspended") or identity.get("suspended_at"):
+            raise AppError(403, "scope_denied", "이 계정의 대회 문제 등록 권한을 확인할 수 없습니다.")
+        email = identity.get("membership_email") or identity.get("email") or email
     query = select(StaffAccountRow).where(func.lower(StaffAccountRow.email) == email.lower())
     if lock:
         query = query.with_for_update()
     row = db.scalar(query)
-    if not row:
+    if not row and not (identity and identity.get("is_service_master") is True):
         raise AppError(403, "editor_account_not_operator", "같은 이메일로 등록된 ZOJ 운영자 계정이 없습니다.")
-    account = _staff(row)
+    account = _staff(row) if row else StaffAccount(
+        staff_account_id=identity["account_id"], email=email, display_name=identity["display_name"],
+    )
+    if identity is not None:
+        account.is_service_master = identity.get("is_service_master") is True
     if contest_id and not has_contest_permission(account, contest_id, "contest.problem.manage"):
         raise AppError(403, "scope_denied", "이 대회에 문제를 등록할 권한이 없습니다.")
     return account

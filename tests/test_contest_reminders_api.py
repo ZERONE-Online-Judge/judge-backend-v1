@@ -135,6 +135,8 @@ def test_only_open_or_live_contests_for_eligible_members_are_returned(reminder_a
     for private_value in (identity["session_id"], identity["account_id"], identity["email"], COOKIE):
         assert private_value not in response.text
     assert read_reminders(client).json()["data"]["viewer"] == data["viewer"]
+    identity.update(email=f"{uuid4().hex}@example.com", membership_email=email)
+    assert read_reminders(client).json()["data"]["items"] == [live, started, upcoming]
     identity["session_id"] = uuid4().hex
     assert read_reminders(client).json()["data"]["viewer"] != data["viewer"]
 

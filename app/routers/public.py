@@ -113,7 +113,8 @@ def contest_reminders(request: Request):
     now = now_utc()
     data = {"items": [], "viewer": None, "server_time": now.isoformat()}
     if identity is not None and identity.expires_at > now.timestamp():
-        data["items"] = store.participant_contest_reminders(str(identity.email), now=now)
+        membership_email = identity.membership_email or identity.email
+        data["items"] = store.participant_contest_reminders(str(membership_email), now=now)
         data["viewer"] = hmac.digest(
             settings.auth_token_secret.encode(),
             f"contest-reminders:v1:{identity.session_id}".encode(),
