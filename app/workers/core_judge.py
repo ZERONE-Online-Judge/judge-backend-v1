@@ -22,6 +22,7 @@ from app.models import JUDGE_FINAL_STATUSES, JudgeJobStatus, SubmissionStatus, n
 from app.orm_models import CoreJudgeDispatchRow, JudgeJobRow
 from app.services import core_judge_status, editor_judging, rejudging, verification_execution
 from app.services.errors import TestcaseResultsInvalid
+from app.services.judging_inputs import MAX_INLINE_JUDGE_BUNDLE_BYTES, individual_judge_files_marker
 from app.services.storage import object_storage
 from app.services.store import store
 from app.settings import settings
@@ -40,6 +41,10 @@ SYSTEM_ERROR = {"final_status": "system_error", "judge_message": "공용 채점 
 
 class DispatchRejected(ValueError):
     """The assignment cannot be judged with the original immutable input."""
+
+
+class ArtifactTooLarge(DispatchRejected):
+    """Core rejected one artifact because it exceeded the upload limit."""
 
 
 class ArtifactMissing(httpx.HTTPStatusError):
@@ -84,6 +89,8 @@ class JudgeClient:
                 code = None
             if reply.status_code == 409 and code == "artifact_missing":
                 raise ArtifactMissing("Core Judge artifact is missing", request=reply.request, response=reply)
+            if reply.status_code == 413 and method == "PUT" and path.startswith("/artifacts/"):
+                raise ArtifactTooLarge("Core Judge artifact exceeds the upload limit")
             if reply.status_code in {400, 409, 413, 422}:
                 raise DispatchRejected("Core Judge rejected the immutable assignment")
             raise httpx.HTTPStatusError("Core Judge is temporarily unavailable", request=reply.request, response=reply)
@@ -241,17 +248,26 @@ def materialize(assignment, client, *, warm_missing=False):
     warm_verification = job.pop("warm_on_missing_bundle", False)
     key = job.pop("bundle_storage_key", None)
     legacy_key = bundle_key(job.pop("bundle_url", None))
-    if not key or object_storage.size_bytes(key) is None:
-        if key and (warm_missing or warm_verification):
+    size = object_storage.size_bytes(key) if key else None
+    if size is None:
+        if (key and (warm_missing or warm_verification)
+                and object_storage.size_bytes(individual_judge_files_marker(key)) is None):
             try:
                 store.enqueue_missing_bundle(job["contest_id"], job["problem"]["problem_id"], key)
             except SQLAlchemyError:
                 LOGGER.exception("Could not queue Contest bundle regeneration")
         key = legacy_key
+        size = object_storage.size_bytes(key) if key else None
     cases = job.get("testcases", [])
-    bundled = bool(key and any(not isinstance(case.get("input_text"), str) or not isinstance(case.get("output_text"), str) for case in cases))
+    bundled = bool(
+        size is not None and size <= MAX_INLINE_JUDGE_BUNDLE_BYTES
+        and any(not isinstance(case.get("input_text"), str) or not isinstance(case.get("output_text"), str) for case in cases)
+    )
     if bundled:
-        job["bundle_url"] = client.upload(key)
+        try:
+            job["bundle_url"] = client.upload(key)
+        except ArtifactTooLarge:
+            bundled = False
     for case in cases:
         for name in ("input", "output"):
             case.pop(name + "_url", None)

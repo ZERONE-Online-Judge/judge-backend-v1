@@ -551,4 +551,5 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[storage.UPLOAD_SHA256_HEADER],
 )

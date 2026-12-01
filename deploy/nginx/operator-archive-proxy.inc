@@ -1,0 +1,13 @@
+add_header X-Robots-Tag "noindex, nofollow" always;
+proxy_pass http://api_backend;
+proxy_http_version 1.1;
+proxy_request_buffering off;
+proxy_buffering off;
+proxy_read_timeout 300s;
+proxy_send_timeout 300s;
+client_body_timeout 300s;
+proxy_set_header Connection "";
+proxy_set_header Host $host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $scheme;

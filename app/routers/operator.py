@@ -1,19 +1,16 @@
 import asyncio
 import re
-import hashlib
-import zipfile
 from datetime import datetime, timedelta
-from io import BytesIO
-from pathlib import Path
-from uuid import uuid4
 from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Query, Request, UploadFile
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+from starlette.concurrency import run_in_threadpool
 from app.problem_languages import ProblemStatements, StatementTranslation, validate_statement_fields
 from app.presentation_alerts import AlertMinutes, default_alert_minutes
 
 from app.models import ContestAffiliationName, ContestResourceAccess, ContestStatus, ContestVisibility, ProblemAsset, ScoreboardFreezeMode, ScoreboardReleaseMode, SubmissionStatus, TeamMemberRole, now_utc
+from app.services import upload_limits
 from app.services.authz import has_contest_permission, is_contest_master, require_contest_staff, require_staff
 from app.services.access_logging import write_access_log
 from app.services.automatic_notices import time_update_notice_body
@@ -30,6 +27,7 @@ from app.settings import settings
 from app.services.store import SERVICE_MASTER_OPERATOR_ERROR, _schedule_status, store
 from app.services.storage import object_storage
 from app.services.testcase_verifier import UploadedTestcase, build_verified_testcase_set, verify_active_testcases_with_candidate_asset
+from app.services.testcase_zip import staged_testcase_zip
 from app.database import status_session
 from app.services.request_sessions import request_database
 from app.services.submission_status import PENDING, read_status_snapshot, submission_versions, wait_for_submission_changes
@@ -299,7 +297,7 @@ class ProblemAssetCreateRequest(BaseModel):
     original_filename: str
     storage_key: str
     mime_type: str
-    file_size: int
+    file_size: int = Field(ge=0)
     sha256: str
 
 
@@ -388,39 +386,16 @@ def _problem_package_status(contest_id: str, problem_id: str) -> dict:
     }
 
 
-def _testcase_pairs_from_zip(archive: bytes) -> list[tuple[str, bytes, bytes]]:
-    try:
-        zip_file = zipfile.ZipFile(BytesIO(archive))
-    except zipfile.BadZipFile as error:
-        raise AppError(422, "invalid_archive", "zip 파일을 열 수 없습니다.") from error
-    pairs: dict[str, dict[str, bytes]] = {}
-    for info in zip_file.infolist():
-        if info.is_dir():
-            continue
-        path = Path(info.filename)
-        filename = path.name
-        if filename.startswith(".") or "__MACOSX" in path.parts:
-            continue
-        suffix = path.suffix.lower()
-        if suffix not in {".in", ".out"}:
-            continue
-        stem = str(path.with_suffix("")).replace("\\", "/")
-        if info.file_size > 16 * 1024 * 1024:
-            raise AppError(422, "archive_file_too_large", f"{info.filename} 파일이 너무 큽니다.")
-        pairs.setdefault(stem, {})[suffix[1:]] = zip_file.read(info)
-    result = []
-    missing = []
-    for stem in sorted(pairs):
-        pair = pairs[stem]
-        if "in" not in pair or "out" not in pair:
-            missing.append(stem)
-            continue
-        result.append((stem, pair["in"], pair["out"]))
-    if missing:
-        raise AppError(422, "testcase_pair_missing", f".in/.out 쌍이 맞지 않습니다: {', '.join(missing[:5])}")
-    if not result:
-        raise AppError(422, "testcase_pair_missing", "zip 안에 .in/.out 테스트케이스 쌍이 없습니다.")
-    return result
+def _require_uploaded_size(
+    storage_key: str, *, limit: int, filename: str, declared_size: int | None = None,
+) -> None:
+    if declared_size is not None:
+        upload_limits.require_size_limit(declared_size, limit, filename)
+    size = object_storage.size_bytes(storage_key)
+    if size is not None:
+        upload_limits.require_size_limit(size, limit, filename)
+        if declared_size is not None and size != declared_size:
+            raise AppError(422, "upload_size_mismatch", "저장된 파일 크기가 등록 요청과 일치하지 않습니다.")
 
 
 def _division_code_from_name(name: str) -> str:
@@ -1669,6 +1644,11 @@ async def create_problem_asset(contest_id: str, problem_id: str, payload: Proble
     require_contest_staff(request, contest_id, "contest.problem.manage")
     _require_contest_mutation_open(contest_id)
     _require_storage_namespace(contest_id, payload.storage_key)
+    limit = upload_limits.problem_file_limit(payload.storage_key, payload.mime_type)
+    await run_in_threadpool(
+        _require_uploaded_size, payload.storage_key, limit=limit,
+        filename=payload.original_filename, declared_size=payload.file_size,
+    )
     candidate_asset = ProblemAsset(
         contest_id=contest_id,
         problem_id=problem_id,
@@ -1791,6 +1771,10 @@ async def create_testcase(
     require_contest_staff(request, contest_id, "contest.problem.manage")
     _require_contest_mutation_open(contest_id)
     _require_storage_namespace(contest_id, payload.input_storage_key, payload.output_storage_key)
+    for key in (payload.input_storage_key, payload.output_storage_key):
+        await run_in_threadpool(
+            _require_uploaded_size, key, limit=upload_limits.PROBLEM_FILE_MAX_BYTES, filename=key.rsplit("/", 1)[-1],
+        )
     try:
         item = store.add_testcase(
             contest_id=contest_id,
@@ -1855,33 +1839,21 @@ async def create_verified_testcase_set_from_zip(
 ):
     require_contest_staff(request, contest_id, "contest.problem.manage")
     _require_contest_mutation_open(contest_id)
-    archive = await file.read()
-    if len(archive) > 128 * 1024 * 1024:
-        raise AppError(422, "archive_too_large", "zip 파일은 128MB 이하만 업로드할 수 있습니다.")
-    batch_id = uuid4().hex[:12]
-    cases = []
-    for index, (stem, input_bytes, output_bytes) in enumerate(_testcase_pairs_from_zip(archive), start=1):
-        safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "-", stem).strip("-") or f"{index:03d}"
-        input_key = f"contests/{contest_id}/problems/{problem_id}/testcases/imports/{batch_id}/{index:03d}-{safe_stem}.in"
-        output_key = f"contests/{contest_id}/problems/{problem_id}/testcases/imports/{batch_id}/{index:03d}-{safe_stem}.out"
-        object_storage.write_bytes(input_key, input_bytes, "text/plain")
-        object_storage.write_bytes(output_key, output_bytes, "text/plain")
-        cases.append(
-            UploadedTestcase(
-                display_order=index,
-                input_storage_key=input_key,
-                output_storage_key=output_key,
-                input_sha256=hashlib.sha256(input_bytes).hexdigest(),
-                output_sha256=hashlib.sha256(output_bytes).hexdigest(),
-            )
-        )
+
+    def import_and_verify():
+        with staged_testcase_zip(file.file, contest_id, problem_id) as cases:
+            result = build_verified_testcase_set(contest_id, problem_id, cases)
+            result["imported_archive"] = {
+                "filename": file.filename, "case_count": len(cases), "format": "paired .in/.out by same path stem",
+            }
+            return result
+
     try:
-        result = build_verified_testcase_set(contest_id, problem_id, cases)
+        result = await run_in_threadpool(import_and_verify)
     except PackageBuildError as error:
         raise AppError(422, "testcase_verification_failed", str(error))
     except ValueError:
         raise not_found()
-    result["imported_archive"] = {"filename": file.filename, "case_count": len(cases), "format": "paired .in/.out by same path stem"}
     _schedule_bundle_warm(background_tasks, contest_id, problem_id)
     return ok(request, result)
 
@@ -1899,7 +1871,8 @@ async def create_verified_testcase_set(
     for case in payload.cases:
         _require_storage_namespace(contest_id, case.input_storage_key, case.output_storage_key)
     try:
-        result = build_verified_testcase_set(
+        result = await run_in_threadpool(
+            build_verified_testcase_set,
             contest_id,
             problem_id,
             [
@@ -1917,6 +1890,8 @@ async def create_verified_testcase_set(
         raise AppError(422, "testcase_verification_failed", str(error))
     except ValueError:
         raise not_found()
+    except AppError:
+        raise
     except Exception as error:
         raise AppError(422, "testcase_verification_failed", f"unexpected verifier error: {error}")
     _schedule_bundle_warm(background_tasks, contest_id, problem_id)

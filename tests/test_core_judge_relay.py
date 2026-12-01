@@ -13,7 +13,7 @@ from sqlalchemy.exc import TimeoutError as DatabasePoolTimeout
 
 from app.models import StaffAccount
 from app.orm_models import TeamMemberRow, VerificationExecutionRow
-from app.services import rejudging
+from app.services import rejudging, store as store_service
 from app.services.core_judge_actors import resolve_judge_actors
 from app.services.storage import object_storage
 from app.services.store import store
@@ -34,6 +34,7 @@ class CoreFixture:
         self.assignments = {}
         self.source_jobs = {}
         self.detached_results = {}
+        self.max_artifact_bytes = None
 
     def request(self, request):
         assert request.headers.get("authorization") == "Bearer " + TOKEN
@@ -44,8 +45,11 @@ class CoreFixture:
             if request.method == "HEAD":
                 return httpx.Response(204 if checksum in self.artifacts else 404)
             assert request.method == "PUT"
-            self.artifacts[checksum] = request.read()
-            assert hashlib.sha256(self.artifacts[checksum]).hexdigest() == checksum
+            data = request.read()
+            if self.max_artifact_bytes is not None and len(data) > self.max_artifact_bytes:
+                return httpx.Response(413)
+            self.artifacts[checksum] = data
+            assert hashlib.sha256(data).hexdigest() == checksum
             return httpx.Response(200, json={"data": {"sha256": checksum}})
         if request.method == "POST" and path == "/jobs":
             body = json.loads(request.read())
@@ -355,6 +359,39 @@ def test_core_claim_only_persists_references_and_warms_once(context, bridge, mon
     assert bundled["bundle_url"].startswith("artifact://")
     assert all("input_url" not in case and "output_url" not in case for case in bundled["testcases"])
     assert not store.claim_bundle_warm_jobs()
+
+
+def test_large_testcase_sets_relay_individual_files_without_repeated_warming(context, bridge, monkeypatch):
+    fake, client = bridge
+    monkeypatch.setattr(store_service, "MAX_INLINE_JUDGE_BUNDLE_BYTES", 3)
+    assert store.warm_problem_judge_bundle(context.cid, context.pid) is None
+    status = store.problem_judge_bundle_status(context.cid, context.pid)
+    assert status["status"] == "individual_files"
+    assert status["ready"] is False
+
+    create(context, claim=False)
+    node = relay.register(SECRET)
+    relay.persist_claims(node, SECRET, 4)
+    [entry] = relay.pending()
+    relay.reconcile(node, SECRET, entry, client)
+    assignment = fake.assignments[entry.dispatch_id]["assignment"]
+    assert "bundle_url" not in assignment
+    assert all(case["input_url"].startswith("artifact://") for case in assignment["testcases"])
+    assert not store.claim_bundle_warm_jobs()
+
+
+def test_core_rejection_of_a_whole_bundle_falls_back_to_individual_files(context, bridge):
+    fake, client = bridge
+    assert store.warm_problem_judge_bundle(context.cid, context.pid)
+    fake.max_artifact_bytes = 16
+    create(context, claim=False)
+    node = relay.register(SECRET)
+    relay.persist_claims(node, SECRET, 4)
+    [entry] = relay.pending()
+    relay.reconcile(node, SECRET, entry, client)
+    assignment = fake.assignments[entry.dispatch_id]["assignment"]
+    assert "bundle_url" not in assignment
+    assert set(fake.artifacts.values()) == {b"1\n", b"2\n"}
 
 
 def test_core_repairs_evicted_artifacts(context, bridge):

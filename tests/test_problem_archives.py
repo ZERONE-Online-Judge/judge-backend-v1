@@ -402,6 +402,22 @@ def test_unpacked_size_limit_and_missing_asset_reference_are_rejected(context,mo
     assert len([p for p in store.problems.values() if p.contest_id==c['cid']])==1
 
 
+def test_matching_editor_archive_size_boundary(context, tmp_path):
+    content = export(context)
+    assert archive_service.MAX_UPLOAD == 2 * 1024**3
+    # A valid ZIP may have a prefix. Keep it sparse to test the size field
+    # without loading, hashing or physically writing two GiB.
+    with (tmp_path / "boundary.zoj.zip").open("w+b") as source:
+        source.seek(archive_service.MAX_UPLOAD - len(content))
+        source.write(content)
+        assert archive_service.inspect_archive(source)["testcase_count"] == 2
+        source.seek(0, os.SEEK_END)
+        source.write(b"!")
+        with pytest.raises(archive_service.AppError) as error:
+            archive_service.inspect_archive(source)
+        assert error.value.status_code == 413
+
+
 def test_failed_import_is_audited_once_without_archived_content(context):
     c=context;response=upload(c,b'not a zip','import');assert response.status_code==422
     logs=client.get(c['prefix']+'/audit-logs',headers=c['owner']).json()['data']

@@ -4,6 +4,7 @@ import json
 import copy
 from datetime import timezone
 
+from ijson import JSONError, basic_parse
 from sqlalchemy import func, select
 
 from app.database import SessionLocal
@@ -18,6 +19,34 @@ FIELDS = {
     "statement_translations": "번역 지문", "editorial_translations": "번역 해설",
     "time_limit_ms": "시간 제한", "memory_limit_mb": "메모리 제한",
 }
+MAX_EDITOR_SNAPSHOT_BYTES = 128 * 1024**2
+
+
+def _verified_snapshot(source):
+    # Editor embeds the entire project. Only keep the two top-level flags in
+    # memory while checking that the complete document is valid JSON.
+    events = basic_parse(source)
+    if next(events, None) != ("start_map", None):
+        return False
+    depth = 1
+    key = None
+    metadata = {}
+    for event, value in events:
+        if depth == 1 and event == "map_key":
+            key = value
+            continue
+        if depth == 1 and key in {"format", "verified"}:
+            if key in metadata:
+                return False
+            metadata[key] = value
+        key = None
+        if event in {"start_map", "start_array"}:
+            depth += 1
+            if depth >= 1000:
+                return False
+        elif event in {"end_map", "end_array"}:
+            depth -= 1
+    return metadata.get("format") == "zoj-editor-source-v1" and metadata.get("verified") is True
 
 
 def digest(value):
@@ -75,12 +104,12 @@ def require_verified(manifest, archive):
                  and a.category == "package-files/package-resource"), None)
     try:
         file = next(f for f in manifest.files if item and f.path == item.file)
-        if file.size > 16 * 1024 * 1024:
-            raise ValueError()
-        evidence = json.loads(archive.read(item.file))
-        if evidence.get("format") != "zoj-editor-source-v1" or evidence.get("verified") is not True:
-            raise ValueError()
-    except (StopIteration, ValueError, TypeError, AttributeError):
+        if file.size > MAX_EDITOR_SNAPSHOT_BYTES:
+            raise AppError(413, "editor_snapshot_too_large", "Editor 작업 자료는 128 MiB 이하만 지원합니다.")
+        with archive.open(item.file) as source:
+            if not _verified_snapshot(source):
+                raise ValueError()
+    except (StopIteration, ValueError, JSONError):
         raise AppError(409, "editor_package_not_verified", "검증을 완료한 Editor 패키지만 ZOJ에 반영할 수 있습니다.")
 
 

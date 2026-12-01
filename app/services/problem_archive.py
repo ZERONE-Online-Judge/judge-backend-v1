@@ -30,7 +30,7 @@ from app.orm_models import BundleWarmQueueItemRow, ContestDivisionRow, ContestRo
 from app.services.errors import AppError, not_found
 from app.services.storage import object_storage
 
-MAX_UPLOAD = 512 * 1024 * 1024
+MAX_UPLOAD = 2 * 1024**3
 MAX_UNPACKED = 2 * 1024 * 1024 * 1024
 MAX_FILE = 256 * 1024 * 1024
 MAX_MANIFEST = 8 * 1024 * 1024
@@ -244,7 +244,7 @@ def read_archive(source):
     try:
         source.seek(0, 2)
         if source.tell() > MAX_UPLOAD:
-            raise AppError(413, 'problem_archive_too_large', '문제 ZIP은 512 MiB 이하만 지원합니다.')
+            raise AppError(413, 'problem_archive_too_large', '문제 ZIP은 2 GiB 이하만 지원합니다.')
         # Reject oversized directories before zipfile allocates per-entry objects.
         source.seek(max(0, source.tell() - 65557))
         trailer = source.read()
@@ -400,7 +400,7 @@ def export_archive(contest_id: str, problem_id: str, *, session=None):
                     raise invalid('문제 메타데이터가 내보내기 한도를 초과했습니다.')
                 archive.writestr('manifest.json', encoded)
             if target.tell() > MAX_UPLOAD:
-                raise AppError(413, 'problem_archive_too_large', '압축된 문제 ZIP이 512 MiB를 초과했습니다.')
+                raise AppError(413, 'problem_archive_too_large', '압축된 문제 ZIP이 2 GiB를 초과했습니다.')
             target.seek(0)
             return target, f'{problem.problem_code}-{problem.title}.zoj.zip'
     except ValidationError as error:

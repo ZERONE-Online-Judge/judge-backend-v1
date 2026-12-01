@@ -18,7 +18,10 @@ from app.services.request_sessions import after_commit, borrowed_session, curren
 from app.services.contest_visibility import contest_is_public, contest_hidden_by_status, normalize_private_resources, require_unchanged_ended_schedule
 from app.services.errors import AppError, TestcaseResultsInvalid, permission_denied
 from app.services.participant_access import require_participant_access
-from app.services.judging_inputs import require_active_testcases, TEST_BASED_KINDS, QUEUED_TESTCASES_NOT_READY
+from app.services.judging_inputs import (
+    MAX_INLINE_JUDGE_BUNDLE_BYTES, QUEUED_TESTCASES_NOT_READY, TEST_BASED_KINDS,
+    individual_judge_files_marker, require_active_testcases,
+)
 from app.settings import settings
 from app.problem_languages import validate_statement_fields
 from app.problem_codes import normalize_problem_code
@@ -6206,7 +6209,8 @@ class DbStore:
                                 testcase_rows,
                                 package_assets,
                             )
-                            bundle_available = not core_references and object_storage.size_bytes(bundle_key) is not None
+                            bundle_size = object_storage.size_bytes(bundle_key) if not core_references else None
+                            bundle_available = bundle_size is not None and bundle_size <= MAX_INLINE_JUDGE_BUNDLE_BYTES
                             if bundle_available:
                                 bundle_url = object_storage.internal_presigned_get_url(bundle_key)
                         testcases = []
@@ -6222,8 +6226,10 @@ class DbStore:
                                     inline_limit = max(0, settings.judge_claim_inline_testcase_max_bytes)
                                     try:
                                         if inline_limit > 0:
-                                            input_bytes = object_storage.read_bytes(case.input_storage_key)
-                                            output_bytes = object_storage.read_bytes(case.output_storage_key)
+                                            with object_storage.open_reader(case.input_storage_key) as source:
+                                                input_bytes = source.read(inline_limit + 1)
+                                            with object_storage.open_reader(case.output_storage_key) as source:
+                                                output_bytes = source.read(inline_limit + 1)
                                             if len(input_bytes) <= inline_limit and len(output_bytes) <= inline_limit:
                                                 input_text = input_bytes.decode("utf-8-sig")
                                                 output_text = output_bytes.decode("utf-8-sig")
@@ -6340,7 +6346,7 @@ class DbStore:
         testcase_set: TestcaseSetRow,
         testcase_rows: list[TestcaseRow],
         package_assets: list[ProblemAssetRow],
-    ) -> str:
+    ) -> str | None:
         role_assets: list[tuple[str, ProblemAssetRow]] = []
         for asset in package_assets:
             if is_editor_source_asset(asset):
@@ -6352,8 +6358,24 @@ class DbStore:
         bundle_key = self._judge_bundle_key(contest_id, problem, testcase_set.testcase_set_id, testcase_rows, package_assets)
         version_hash = bundle_key.rsplit("-", 1)[-1].replace(".json.gz", "")
 
-        if object_storage.size_bytes(bundle_key) is not None:
-            return bundle_key
+        size = object_storage.size_bytes(bundle_key)
+        if size is not None:
+            return bundle_key if size <= MAX_INLINE_JUDGE_BUNDLE_BYTES else None
+        marker = individual_judge_files_marker(bundle_key)
+        if object_storage.size_bytes(marker) is not None:
+            return None
+
+        remaining_bytes = MAX_INLINE_JUDGE_BUNDLE_BYTES
+
+        def read_for_bundle(key):
+            nonlocal remaining_bytes
+            with object_storage.open_reader(key) as source:
+                data = source.read(remaining_bytes + 1)
+            if len(data) > remaining_bytes:
+                object_storage.write_bytes(marker, b"1")
+                return None
+            remaining_bytes -= len(data)
+            return data
 
         bundle = {
             "version_hash": version_hash,
@@ -6373,8 +6395,12 @@ class DbStore:
         }
 
         for case in testcase_rows:
-            input_bytes = object_storage.read_bytes(case.input_storage_key)
-            output_bytes = object_storage.read_bytes(case.output_storage_key)
+            input_bytes = read_for_bundle(case.input_storage_key)
+            if input_bytes is None:
+                return None
+            output_bytes = read_for_bundle(case.output_storage_key)
+            if output_bytes is None:
+                return None
             bundle["testcases"].append(
                 {
                     "testcase_id": case.testcase_id,
@@ -6389,7 +6415,9 @@ class DbStore:
             )
 
         for role, asset in role_assets:
-            blob = object_storage.read_bytes(asset.storage_key)
+            blob = read_for_bundle(asset.storage_key)
+            if blob is None:
+                return None
             bundle["package_files"].append(
                 {
                     "role": role,
@@ -6488,14 +6516,16 @@ class DbStore:
             ).all()
             bundle_key = self._judge_bundle_key(contest_id, problem, active_set.testcase_set_id, testcase_rows, package_assets)
             size = object_storage.size_bytes(bundle_key)
-            if size is not None:
+            if size is not None and size <= MAX_INLINE_JUDGE_BUNDLE_BYTES:
                 status = "ready"
+            elif size is not None or object_storage.size_bytes(individual_judge_files_marker(bundle_key)) is not None:
+                status = "individual_files"
             elif latest_queue and latest_queue.status in {"pending", "running", "failed"}:
                 status = latest_queue.status
             else:
                 status = "missing"
             return {
-                "ready": size is not None,
+                "ready": status == "ready",
                 "status": status,
                 "storage_key": bundle_key,
                 "size_bytes": size,

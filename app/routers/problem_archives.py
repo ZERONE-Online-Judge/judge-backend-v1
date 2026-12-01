@@ -33,7 +33,7 @@ async def _receive(request: Request, handler):
     except ValueError:
         raise AppError(422, 'problem_archive_invalid', '잘못된 업로드 크기입니다.')
     if length > MAX_UPLOAD:
-        raise AppError(413, 'problem_archive_too_large', '문제 ZIP은 512 MiB 이하만 지원합니다.')
+        raise AppError(413, 'problem_archive_too_large', '문제 ZIP은 2 GiB 이하만 지원합니다.')
     _reserve()
     try:
         with tempfile.TemporaryFile('w+b') as temporary:
@@ -41,7 +41,7 @@ async def _receive(request: Request, handler):
             async for chunk in request.stream():
                 size += len(chunk)
                 if size > MAX_UPLOAD:
-                    raise AppError(413, 'problem_archive_too_large', '문제 ZIP은 512 MiB 이하만 지원합니다.')
+                    raise AppError(413, 'problem_archive_too_large', '문제 ZIP은 2 GiB 이하만 지원합니다.')
                 await run_in_threadpool(temporary.write, chunk)
             temporary.seek(0)
             return await run_in_threadpool(handler, temporary)

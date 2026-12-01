@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 import shutil
 import subprocess
 import re
+import tempfile
 
 from app.models import ProblemAsset
 from app.services.storage import object_storage
@@ -112,29 +114,26 @@ def _compile(command: list[str], cwd: Path, label: str) -> None:
         raise PackageBuildError(f"{label} compile failed: {(completed.stderr or completed.stdout)[-4000:]}")
 
 
-def _run_program(program: PreparedProgram, args: list[str], stdin: str, label: str, capture_stdout: bool = True) -> str:
-    completed = subprocess.run(
-        [*program.command, *args],
-        cwd=program.work_dir,
-        input=stdin,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=settings.package_build_timeout_seconds,
-        check=False,
-    )
-    if completed.returncode != 0:
-        raise PackageBuildError(f"{label} failed: {(completed.stderr or completed.stdout)[-4000:]}")
-    return completed.stdout if capture_stdout else ""
+def _run_program(program: PreparedProgram, args: list[str], label: str, *, input_path: Path | None = None) -> None:
+    stdin = input_path.open("rb") if input_path else nullcontext(subprocess.DEVNULL)
+    with stdin as source, tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        completed = subprocess.run(
+            [*program.command, *args],
+            cwd=program.work_dir,
+            stdin=source,
+            stdout=stdout,
+            stderr=stderr,
+            timeout=settings.package_build_timeout_seconds,
+            check=False,
+        )
+        if completed.returncode != 0:
+            log = stderr if stderr.tell() else stdout
+            log.seek(max(0, log.tell() - 16_000))
+            message = log.read(16_000).decode("utf-8", errors="replace")[-4_000:]
+            raise PackageBuildError(f"{label} failed: {message}")
 
 
-def _run_checker(checker: PreparedProgram, work_root: Path, order: int, input_text: str, expected: str) -> None:
-    case_dir = work_root / "checker-cases"
-    case_dir.mkdir(exist_ok=True)
-    input_path = case_dir / f"{order:03d}.in"
-    expected_path = case_dir / f"{order:03d}.out"
-    participant_path = case_dir / f"{order:03d}.participant.out"
-    input_path.write_text(input_text, encoding="utf-8")
-    expected_path.write_text(expected, encoding="utf-8")
-    participant_path.write_text(expected, encoding="utf-8")
-    _run_program(checker, [str(input_path), str(expected_path), str(participant_path)], "", f"checker test {order}", capture_stdout=False)
+def _run_checker(checker: PreparedProgram, order: int, input_path: Path, expected_path: Path) -> None:
+    participant_path = expected_path.with_suffix(".participant.out")
+    shutil.copyfile(expected_path, participant_path)
+    _run_program(checker, [str(input_path), str(expected_path), str(participant_path)], f"checker test {order}")

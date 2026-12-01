@@ -1,16 +1,21 @@
+import hashlib
 import re
+import tempfile
 from urllib.parse import quote
 import mimetypes
 
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse, Response
+from starlette.concurrency import run_in_threadpool
 
+from app.services import upload_limits
 from app.services.authz import require_contest_staff
 from app.services.errors import AppError, not_found, permission_denied
 from app.services.responses import ok
 from app.services.storage import object_storage
 
 router = APIRouter(tags=["storage"])
+UPLOAD_SHA256_HEADER = "X-Content-SHA256"
 
 
 def _authorize_object(request: Request, storage_key: str, expires: int, signature: str) -> None:
@@ -88,8 +93,30 @@ def get_storage_object(storage_key: str, request: Request, expires: int = 0, sig
 
 
 @router.put("/storage/objects/{storage_key:path}")
-async def put_storage_object(storage_key: str, request: Request, expires: int = 0, signature: str = ""):
+async def put_storage_object(
+    storage_key: str, request: Request, response: Response, expires: int = 0, signature: str = "",
+):
     _authorize_object(request, storage_key, expires, signature)
     content_type = request.headers.get("content-type", "application/octet-stream")
-    object_storage.write_bytes(storage_key, await request.body(), content_type)
+    filename = storage_key.rsplit("/", 1)[-1]
+    limit = upload_limits.problem_file_limit(storage_key, content_type)
+    try:
+        declared_length = int(request.headers.get("content-length", 0))
+        if declared_length < 0:
+            raise ValueError()
+    except ValueError:
+        raise AppError(422, "invalid_upload_length", "잘못된 업로드 크기입니다.")
+    upload_limits.require_size_limit(declared_length, limit, filename)
+
+    digest = hashlib.sha256()
+    with tempfile.TemporaryFile("w+b") as uploaded:
+        size = 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            upload_limits.require_size_limit(size, limit, filename)
+            digest.update(chunk)
+            await run_in_threadpool(uploaded.write, chunk)
+        uploaded.seek(0)
+        await run_in_threadpool(object_storage.write_stream, storage_key, uploaded, size, content_type)
+    response.headers[UPLOAD_SHA256_HEADER] = digest.hexdigest()
     return ok(request, {"storage_key": storage_key})

@@ -108,6 +108,25 @@ def test_unverified_editor_export_cannot_bypass_verification_via_manual_zip(cont
     assert upload(c,content,'import').status_code==409
 
 
+def test_large_editor_snapshot_passes_preview_and_apply(context):
+    def add_large_snapshot(manifest, files):
+        item = next(a for a in manifest["assets"] if a["original_filename"] == "editor-project.json")
+        content = json.dumps({
+            "format": "zoj-editor-source-v1",
+            "verified": True,
+            "document": {"payload": "x" * (17 * 1024**2), "verified": False},
+        }).encode()
+        files[item["file"]] = content
+        record = next(f for f in manifest["files"] if f["path"] == item["file"])
+        record.update(size=len(content), sha256=hashlib.sha256(content).hexdigest())
+
+    content = mutate_zip(package(context), add_large_snapshot)
+    preview = signed_preview(context, content)
+    assert preview.status_code == 200, preview.text
+    result = signed_apply(context, content, preview.json()["data"])
+    assert result.status_code == 200, result.text
+
+
 def test_running_contest_requires_explicit_update_confirmation(context):
     c=context; content=package(c)
     with SessionLocal() as db:

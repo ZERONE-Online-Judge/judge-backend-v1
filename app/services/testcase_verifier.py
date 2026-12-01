@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import codecs
 from dataclasses import dataclass
 from pathlib import Path
 import hashlib
+from io import IncrementalNewlineDecoder
 import tempfile
 import re
 
 from app.models import ProblemAsset
-from app.services.package_builder import PackageBuildError, _prepare_program, _run_checker, _run_program, package_role, required_package_resources
+from app.services import upload_limits
+from app.services.package_builder import PackageBuildError, PreparedProgram, _prepare_program, _run_checker, _run_program, package_role, required_package_resources
 from app.services.storage import object_storage
 from app.services.store import store
 
@@ -44,15 +47,8 @@ def build_verified_testcase_set(contest_id: str, problem_id: str, cases: list[Up
         validator = _prepare_program(work_root / "validator", validator_asset, package_resources)
         checker = _prepare_program(work_root / "checker", checker_asset, package_resources)
         for case in sorted(cases, key=lambda item: item.display_order):
-            input_bytes = object_storage.read_bytes(case.input_storage_key)
-            output_bytes = object_storage.read_bytes(case.output_storage_key)
-            _check_sha(case.input_sha256, input_bytes, f"input test {case.display_order}")
-            _check_sha(case.output_sha256, output_bytes, f"output test {case.display_order}")
-            input_text = _normalize_text_for_tooling(input_bytes)
-            output_text = _normalize_text_for_tooling(output_bytes)
-            _run_program(validator, args=[], stdin=input_text, label=f"validator test {case.display_order}", capture_stdout=False)
-            _run_checker(checker, work_root, case.display_order, input_text, output_text)
-            validated.append((case, input_text, output_text))
+            input_sha, output_sha = _verify_case(work_root, case, validator=validator, checker=checker, enforce_size_limit=True)
+            validated.append((case, input_sha, output_sha))
 
     sets = store.testcase_sets_for_problem(contest_id, problem_id)
     active_set = next((item for item in sets if item.get("is_active")), None)
@@ -75,15 +71,15 @@ def build_verified_testcase_set(contest_id: str, problem_id: str, cases: list[Up
                 "output_sha256": row["output_sha256"],
             }
 
-    for case, input_text, output_text in validated:
+    for case, input_sha, output_sha in validated:
         stem = _testcase_stem(case.input_storage_key) or _testcase_stem(case.output_storage_key)
         if not stem:
             stem = f"{case.display_order:03d}"
         merged_by_stem[stem] = {
             "input_storage_key": case.input_storage_key,
             "output_storage_key": case.output_storage_key,
-            "input_sha256": case.input_sha256 or hashlib.sha256(input_text.encode("utf-8")).hexdigest(),
-            "output_sha256": case.output_sha256 or hashlib.sha256(output_text.encode("utf-8")).hexdigest(),
+            "input_sha256": input_sha,
+            "output_sha256": output_sha,
         }
 
     merged_cases_payload = []
@@ -148,13 +144,12 @@ def verify_active_testcases_with_candidate_asset(contest_id: str, problem_id: st
         validator = _prepare_program(work_root / "validator", _latest_required(role_assets, "validator", assets), package_resources) if should_run_validator else None
         checker = _prepare_program(work_root / "checker", _latest_required(role_assets, "checker", assets), package_resources) if should_run_checker else None
         for index, case in enumerate(sorted(active_cases, key=lambda item: item.get("display_order", 0)), start=1):
-            display_order = int(case.get("display_order") or index)
-            input_text = _normalize_text_for_tooling(object_storage.read_bytes(case["input_storage_key"]))
-            output_text = _normalize_text_for_tooling(object_storage.read_bytes(case["output_storage_key"]))
-            if validator:
-                _run_program(validator, args=[], stdin=input_text, label=f"validator test {display_order}", capture_stdout=False)
-            if checker:
-                _run_checker(checker, work_root, display_order, input_text, output_text)
+            _verify_case(
+                work_root,
+                UploadedTestcase(int(case.get("display_order") or index), case["input_storage_key"], case["output_storage_key"]),
+                validator=validator,
+                checker=checker,
+            )
 
     return {
         "candidate_role": candidate_role,
@@ -189,17 +184,58 @@ def _latest_required(role_assets: dict[str, list[ProblemAsset]], role: str, all_
     return sorted(executable_items, key=lambda item: item.created_at)[-1]
 
 
-def _check_sha(expected: str | None, content: bytes, label: str) -> None:
-    if not expected:
-        return
-    actual = hashlib.sha256(content).hexdigest()
-    if actual != expected:
+def _write_testcase_for_tooling(
+    storage_key: str,
+    target: Path,
+    expected_sha: str | None,
+    label: str,
+    *,
+    enforce_size_limit: bool,
+) -> str:
+    digest = hashlib.sha256()
+    decoder = IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8-sig")(), translate=True)
+    size = 0
+    try:
+        with object_storage.open_reader(storage_key) as raw, target.open("wb") as normalized:
+            while chunk := raw.read(upload_limits.MIB):
+                size += len(chunk)
+                if enforce_size_limit:
+                    limit = upload_limits.PROBLEM_FILE_MAX_BYTES
+                    upload_limits.require_size_limit(size, limit, storage_key.rsplit("/", 1)[-1])
+                digest.update(chunk)
+                normalized.write(decoder.decode(chunk).encode("utf-8"))
+            normalized.write(decoder.decode(b"", final=True).encode("utf-8"))
+    except UnicodeDecodeError as error:
+        raise PackageBuildError(f"{label}: UTF-8로 저장한 테스트케이스를 사용해 주세요.") from error
+    actual = digest.hexdigest()
+    if expected_sha and actual != expected_sha:
         raise PackageBuildError(f"{label} sha256 mismatch.")
+    return actual
 
 
-def _normalize_text_for_tooling(content: bytes) -> str:
-    text = content.decode("utf-8-sig")
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+def _verify_case(
+    work_root: Path,
+    case: UploadedTestcase,
+    *,
+    validator: PreparedProgram | None,
+    checker: PreparedProgram | None,
+    enforce_size_limit: bool = False,
+) -> tuple[str, str]:
+    order = case.display_order
+    with tempfile.TemporaryDirectory(dir=work_root) as directory:
+        input_path = Path(directory) / f"{order:03d}.in"
+        output_path = Path(directory) / f"{order:03d}.out"
+        input_sha = _write_testcase_for_tooling(
+            case.input_storage_key, input_path, case.input_sha256, f"input test {order}", enforce_size_limit=enforce_size_limit,
+        )
+        output_sha = _write_testcase_for_tooling(
+            case.output_storage_key, output_path, case.output_sha256, f"output test {order}", enforce_size_limit=enforce_size_limit,
+        )
+        if validator:
+            _run_program(validator, [], f"validator test {order}", input_path=input_path)
+        if checker:
+            _run_checker(checker, order, input_path, output_path)
+        return input_sha, output_sha
 
 
 def _testcase_stem(storage_key: str) -> str:
