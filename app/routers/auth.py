@@ -11,7 +11,7 @@ from app.services.contest_visibility import participation_counts_visible
 from app.services.presentation_access import is_presentation_email
 from app.services.errors import AppError
 from app.services.authz import bearer_token, require_staff
-from app.services.participant_access import effective_problem_restriction
+from app.services.participant_access import participant_problem_policy_payload
 from app.services.responses import ok
 from app.services.store import SessionConflictError, store
 
@@ -522,10 +522,8 @@ def general_participant_session(contest_id: str, request: Request):
         request,
         {
             "access_token": access_token,
-            "team": team.model_dump(mode="json"),
-            "member": member.model_dump(mode="json"),
+            **participant_problem_policy_payload(store.get_contest(contest_id), team, member),
             "division": division.model_dump(mode="json"),
-            "problem_restriction": effective_problem_restriction(team, member).value,
         },
     )
 

@@ -90,9 +90,9 @@ def require_participant(request: Request, contest_id: str, *, submitting: bool =
         # cannot turn a blocked participant into a public/general fallback.
         general_participant = store.get_participant_by_general_access_token(contest_id, token)
         if submitting and general_participant:
-            require_problem_access(general_participant["team"], general_participant["member"], submitting=True)
+            require_problem_access(
+                store.get_contest(contest_id), general_participant["team"], general_participant["member"], submitting=True,
+            )
     if not session:
         raise authentication_required("Participant access token is required.")
-    if submitting:
-        require_problem_access(session["team"], session["member"], submitting=True)
     return session

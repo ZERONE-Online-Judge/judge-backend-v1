@@ -1,14 +1,14 @@
 """Team and member restrictions leave login and unrelated contest access intact."""
 
-from datetime import timedelta
+from datetime import timedelta, timezone
 import hashlib
 import json
 
 import pytest
 from sqlalchemy import select
 
-from app.models import ContestStatus, now_utc
-from app.orm_models import OperationalAuditLogRow
+from app.models import ContestResourceAccess, ContestStatus, now_utc
+from app.orm_models import ContestRow, OperationalAuditLogRow
 from app.services.errors import AppError
 from app.services.storage import object_storage
 from app.services.store import store
@@ -32,6 +32,14 @@ def assert_restricted(response, code, restriction):
     error = response.json()["error"]
     assert error["code"] == code
     assert error["details"]["problem_restriction"] == restriction
+
+
+def pass_scheduled_end_without_refresh(contest_id):
+    with store._session() as db:
+        contest = db.get(ContestRow, contest_id)
+        assert contest.status == ContestStatus.RUNNING
+        contest.end_at = now_utc() - timedelta(seconds=1)
+        db.commit()
 
 
 @pytest.mark.parametrize("token_kind", ["legacy", "general"])
@@ -138,23 +146,97 @@ def test_existing_member_signed_assets_recheck_policy_and_keep_public_assets_ava
     set_restriction(c, "none", member=c["member"])
     assert client.get(participant_link).content == content
 
+    set_restriction(c, "view_and_submit", member=c["member"])
+    pass_scheduled_end_without_refresh(c["cid"])
+    assert client.get(participant_link).content == content
+    store.update_contest_settings(c["cid"], problem_access_after_end=ContestResourceAccess.PRIVATE)
+    assert client.get(participant_link).status_code == 404
 
-def test_after_end_mock_attempts_follow_current_restrictions_without_hiding_prior_results(context):
+
+@pytest.mark.parametrize("end_by_status", [False, True])
+def test_team_and_member_restrictions_expire_at_end(context, end_by_status):
     c = context
-    store.update_contest_settings(c["cid"], status=ContestStatus.ENDED,
-        end_at=now_utc() - timedelta(seconds=1), mock_judging_enabled=True)
-    url = c["base"] + f"/problems/{c['problem'].problem_id}/mock-submissions"
-    previous = client.post(url, headers=c["legacy"], json=SUBMISSION)
-    assert previous.status_code == 200, previous.text
-    submission_id = previous.json()["data"]["submission_id"]
-    for restriction in ("submit_only", "view_and_submit"):
-        set_restriction(c, restriction)
-        for token_kind in ("legacy", "general"):
-            assert_restricted(client.post(url, headers=c[token_kind], json=SUBMISSION),
-                "participant_submission_restricted", restriction)
+    overview = f"/api/public/contests/{c['cid']}"
+    problem = c["base"] + f"/problems/{c['problem'].problem_id}"
+    set_restriction(c, "submit_only")
+    set_restriction(c, "view_and_submit", member=c["member"])
+    store.update_contest_settings(c["cid"], mock_judging_enabled=True,
+        problem_access_after_end=ContestResourceAccess.PARTICIPANTS)
+    assert_restricted(client.get(problem, headers=c["general"]), "participant_problem_view_restricted", "view_and_submit")
+    assert_restricted(client.post(problem + "/submissions", headers=c["legacy"], json=SUBMISSION),
+        "participant_submission_restricted", "submit_only")
+
+    if end_by_status:
+        store.update_contest_settings(c["cid"], status=ContestStatus.ENDED)
+    else:
+        pass_scheduled_end_without_refresh(c["cid"])
+
+    # The general session profile must clear restrictions before any endpoint
+    # has refreshed a running contest's status in the database.
+    profile = client.get("/api/auth/general/me", headers=c["general"]).json()["data"]
+    profile_contest = next(item for item in profile["participant_contests"] if item["contest"]["contest_id"] == c["cid"])
+    assert_no_participant_restriction(profile_contest)
+    assert_no_participant_restriction(
+        client.get(c["base"] + "/participant-session/me", headers=c["legacy"]).json()["data"],
+    )
+
+    for token_kind in ("legacy", "general"):
+        auth = c[token_kind]
+        assert client.get(overview, headers=auth).json()["data"]["problem_restriction"] == "none"
+        for uri in (problem, problem + "/assets", c["base"] + "/problems", c["base"] + "/workspace"):
+            assert client.get(uri, headers=auth).status_code == 200
+        mock = client.post(problem + "/mock-submissions", headers=auth, json=SUBMISSION)
+        assert mock.status_code == 200, mock.text
+        submission_id = mock.json()["data"]["submission_id"]
         assert client.get(c["base"] + f"/mock-submissions/{submission_id}/status:wait?wait_seconds=0",
-            headers=c["legacy"]).status_code == 200
-    assert client.post(url, json=SUBMISSION).status_code == 200
+            headers=auth).status_code == 200
+
+    actual = client.post(problem + "/submissions", headers=c["legacy"], json=SUBMISSION)
+    assert actual.status_code == 409
+    assert actual.json()["error"]["code"] == "invalid_state_transition"
+    assert client.get(problem).status_code == 404
+    assert client.post(problem + "/mock-submissions", json=SUBMISSION).status_code == 404
+
+    session_path = f"/api/auth/general/contests/{c['cid']}/participant-session"
+    assert_no_participant_restriction(client.post(session_path, headers=c["general"]).json()["data"])
+    legacy = client.post(c["base"] + "/participant-login/otp/verify", json={
+        "email": c["emails"][0], "otp_code": "", "force_new_session": True,
+    })
+    assert_no_participant_restriction(legacy.json()["data"])
+
+    roster = client.get(c["operator"], headers=c["owner"]).json()["data"]
+    assert roster["problem_restriction"] == "submit_only"
+    assert any(item["problem_restriction"] == "view_and_submit" for item in roster["members"])
+
+    store.update_contest_settings(c["cid"], mock_judging_enabled=False)
+    assert client.post(problem + "/mock-submissions", headers=c["general"], json=SUBMISSION).status_code == 404
+    store.update_contest_settings(c["cid"], problem_access_after_end=ContestResourceAccess.PRIVATE)
+    assert client.get(problem, headers=c["general"]).status_code == 404
+
+
+def assert_no_participant_restriction(payload):
+    assert payload["problem_restriction"] == "none"
+    assert payload["team"]["problem_restriction"] == "none"
+    assert payload["member"]["problem_restriction"] == "none"
+    assert all(member["problem_restriction"] == "none" for member in payload["team"]["members"])
+
+
+def test_real_submission_cannot_cross_scheduled_end_before_insert(context, monkeypatch):
+    from app.services import contest_visibility
+
+    c = context
+    original = store._participant_submission_rows
+
+    def at_end(db, contest, email):
+        end = contest.end_at.replace(tzinfo=timezone.utc)
+        monkeypatch.setattr(contest_visibility, "now_utc", lambda: end)
+        return original(db, contest, email)
+
+    monkeypatch.setattr(store, "_participant_submission_rows", at_end)
+    url = c["base"] + f"/problems/{c['problem'].problem_id}/submissions"
+    response = client.post(url, headers=c["legacy"], json=SUBMISSION)
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "invalid_state_transition"
 
 
 def test_management_requires_permission_scopes_and_records_audit(context):

@@ -2,11 +2,11 @@
 from datetime import timezone
 
 from app.models import ProblemRestriction
+from app.services.contest_visibility import contest_has_ended
 from app.services.errors import AppError
 
 
-def effective_problem_restriction(team, member) -> ProblemRestriction:
-    restrictions = (team.problem_restriction, member.problem_restriction)
+def _strongest_problem_restriction(*restrictions) -> ProblemRestriction:
     if ProblemRestriction.VIEW_AND_SUBMIT in restrictions:
         return ProblemRestriction.VIEW_AND_SUBMIT
     if ProblemRestriction.SUBMIT_ONLY in restrictions:
@@ -14,8 +14,28 @@ def effective_problem_restriction(team, member) -> ProblemRestriction:
     return ProblemRestriction.NONE
 
 
-def require_problem_access(team, member, *, submitting: bool = False) -> None:
-    restriction = effective_problem_restriction(team, member)
+def effective_problem_restriction(contest, team, member) -> ProblemRestriction:
+    if contest is None or contest_has_ended(contest):
+        return ProblemRestriction.NONE
+    return _strongest_problem_restriction(team.problem_restriction, member.problem_restriction)
+
+
+def participant_problem_policy_payload(contest, team, member) -> dict:
+    team_payload = team.model_dump(mode="json")
+    member_payload = member.model_dump(mode="json")
+    if contest is None or contest_has_ended(contest):
+        team_payload["problem_restriction"] = ProblemRestriction.NONE.value
+        member_payload["problem_restriction"] = ProblemRestriction.NONE.value
+        for teammate in team_payload["members"]:
+            teammate["problem_restriction"] = ProblemRestriction.NONE.value
+    restriction = _strongest_problem_restriction(
+        team_payload["problem_restriction"], member_payload["problem_restriction"],
+    )
+    return {"team": team_payload, "member": member_payload, "problem_restriction": restriction.value}
+
+
+def require_problem_access(contest, team, member, *, submitting: bool = False) -> None:
+    restriction = effective_problem_restriction(contest, team, member)
     if submitting and restriction != ProblemRestriction.NONE:
         raise AppError(403, "participant_submission_restricted",
                        "대회 운영진이 문제 제출을 제한했습니다.",

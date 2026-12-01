@@ -15,9 +15,9 @@ from sqlalchemy.orm import Session, defer, joinedload, lazyload, load_only, obje
 
 from app.database import SessionLocal, create_schema
 from app.services.request_sessions import after_commit, borrowed_session, current_session
-from app.services.contest_visibility import contest_is_public, contest_hidden_by_status, normalize_private_resources, require_unchanged_ended_schedule
-from app.services.errors import AppError, TestcaseResultsInvalid, not_found, permission_denied
-from app.services.participant_access import effective_problem_restriction, require_participant_access, require_problem_access
+from app.services.contest_visibility import contest_has_ended, contest_is_public, contest_hidden_by_status, normalize_private_resources, require_unchanged_ended_schedule
+from app.services.errors import AppError, TestcaseResultsInvalid, invalid_state, not_found, permission_denied
+from app.services.participant_access import participant_problem_policy_payload, require_participant_access, require_problem_access
 from app.services.judging_inputs import (
     MAX_INLINE_JUDGE_BUNDLE_BYTES, QUEUED_TESTCASES_NOT_READY, TEST_BASED_KINDS,
     individual_judge_files_marker, require_active_testcases,
@@ -2179,10 +2179,8 @@ class DbStore:
             participant_contests.append(
                 {
                     "contest": contest_models[contest.contest_id].model_dump(mode="json"),
-                    "team": team_model.model_dump(mode="json"),
-                    "member": member_model.model_dump(mode="json"),
+                    **participant_problem_policy_payload(contest, team_model, member_model),
                     "division": _division(division).model_dump(mode="json"),
-                    "problem_restriction": effective_problem_restriction(team, member).value,
                 }
             )
 
@@ -3882,7 +3880,7 @@ class DbStore:
 
     def require_participant_problem_asset_access(self, contest_id: str, team_member_id: str) -> None:
         with self._session() as db:
-            result = db.execute(select(ParticipantTeamRow, TeamMemberRow)
+            result = db.execute(select(ParticipantTeamRow, TeamMemberRow, ContestRow)
                 .join(TeamMemberRow, TeamMemberRow.participant_team_id == ParticipantTeamRow.participant_team_id)
                 .join(ContestRow, ContestRow.contest_id == ParticipantTeamRow.contest_id)
                 .options(lazyload(ParticipantTeamRow.members))
@@ -3890,9 +3888,11 @@ class DbStore:
                     TeamMemberRow.team_member_id == team_member_id)).one_or_none()
             if not result:
                 raise not_found()
-            team, member = result
+            team, member, contest = result
             require_participant_access(team, member)
-            require_problem_access(team, member)
+            require_problem_access(contest, team, member)
+            if contest_has_ended(contest) and contest.problem_access_after_end == ContestResourceAccess.PRIVATE:
+                raise not_found()
 
     def set_participant_withdrawal(
         self, contest_id: str, participant_team_id: str, *, withdrawn: bool,
@@ -4639,10 +4639,10 @@ class DbStore:
             return result
 
     def _participant_submission_rows(
-        self, db: Session, contest_id: str, team_member_email: str,
+        self, db: Session, contest: ContestRow, team_member_email: str,
     ) -> tuple[ParticipantTeamRow, TeamMemberRow]:
         identifiers = db.execute(select(TeamMemberRow.team_member_id, TeamMemberRow.participant_team_id).where(
-            TeamMemberRow.contest_id == contest_id,
+            TeamMemberRow.contest_id == contest.contest_id,
             TeamMemberRow.email == team_member_email,
         )).one_or_none()
         if not identifiers:
@@ -4661,21 +4661,23 @@ class DbStore:
         if not team or not member:
             raise ValueError("team member not registered")
         require_participant_access(team, member)
-        require_problem_access(team, member, submitting=True)
+        require_problem_access(contest, team, member, submitting=True)
         return team, member
 
     def create_submission(
         self, contest_id: str, problem_id: str, team_member_email: str, language: str, source_code: str,
-        *, actor_account_id: str | None = None,
+        *, actor_account_id: str | None = None, enforce_live_window: bool = False,
     ) -> Submission:
         source_code = _normalize_source_code(source_code)
         with self._session() as db:
             contest, problem = _submission_context(db, contest_id, problem_id)
             require_allowed(problem, language, contest.allowed_languages)
-            team, member = self._participant_submission_rows(db, contest_id, team_member_email)
+            team, member = self._participant_submission_rows(db, contest, team_member_email)
             if team.division_id != problem.division_id:
                 raise ValueError("division mismatch")
             require_active_testcases(db, problem_id)
+            if enforce_live_window and (contest.status != ContestStatus.RUNNING or contest_has_ended(contest)):
+                raise invalid_state("Contest is not accepting submissions.")
             submission = SubmissionRow(
                 scoring_mode=contest.scoring_mode or "icpc",
                 contest_id=contest_id,
@@ -4820,7 +4822,7 @@ class DbStore:
         with self._session() as db:
             contest, problem = _submission_context(db, contest_id, problem_id)
             if participant_member_email is not None:
-                self._participant_submission_rows(db, contest_id, participant_member_email)
+                self._participant_submission_rows(db, contest, participant_member_email)
             require_active_testcases(db, problem_id)
             require_allowed(problem, language, contest.allowed_languages)
             submission = SubmissionRow(

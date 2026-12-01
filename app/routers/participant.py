@@ -17,7 +17,7 @@ from app.services.client_environment import request_environment
 from app.services.authz import bearer_token, has_contest_permission, require_participant
 from app.services.contest_visibility import contest_has_ended, contest_payload_for_view
 from app.services.errors import AppError, authentication_required, invalid_state, not_found, permission_denied
-from app.services.participant_access import effective_problem_restriction, require_participant_access, require_problem_access
+from app.services.participant_access import participant_problem_policy_payload, require_participant_access, require_problem_access
 from app.services.mail_templates import absolute_url, render_branded_email
 from app.services.responses import ok, page
 from app.services.participant_preview import (
@@ -188,7 +188,7 @@ def _allow_problem_view(
             raise not_found("Division is not available for this participant.")
         return participant, contest, actor_account_id
     if participant and not checking_history:
-        require_problem_access(participant["team"], participant["member"], submitting=submitting)
+        require_problem_access(contest, participant["team"], participant["member"], submitting=submitting)
     if _is_ended(contest):
         if _allow_after_end_resource(contest, contest.problem_access_after_end, participant):
             return participant, contest, actor_account_id
@@ -401,10 +401,8 @@ def verify_otp(contest_id: str, payload: OtpVerifyRequest, request: Request):
         request,
         {
             "access_token": access_token,
-            "team": team.model_dump(mode="json"),
-            "member": member.model_dump(mode="json"),
+            **participant_problem_policy_payload(store.get_contest(contest_id), team, member),
             "division": division.model_dump(mode="json"),
-            "problem_restriction": effective_problem_restriction(team, member).value,
             "workspace_path": f"/contests/{contest_id}/divisions/{team.division_id}/workspace",
         },
     )
@@ -432,10 +430,8 @@ def participant_me(contest_id: str, request: Request):
     return ok(
         request,
         {
-            "team": session["team"].model_dump(mode="json"),
-            "member": session["member"].model_dump(mode="json"),
+            **participant_problem_policy_payload(store.get_contest(contest_id), session["team"], session["member"]),
             "division": session["division"].model_dump(mode="json"),
-            "problem_restriction": effective_problem_restriction(session["team"], session["member"]).value,
         },
     )
 
@@ -566,8 +562,10 @@ def create_submission(contest_id: str, problem_id: str, payload: SubmissionCreat
     contest = store.get_contest(contest_id)
     if not contest:
         raise not_found()
-    if not participant.get("is_preview") and (contest.status != ContestStatus.RUNNING or now_utc() >= contest.end_at):
-        raise invalid_state("Contest is not accepting submissions.")
+    if not participant.get("is_preview"):
+        require_problem_access(contest, participant["team"], participant["member"], submitting=True)
+        if contest.status != ContestStatus.RUNNING or _is_ended(contest):
+            raise invalid_state("Contest is not accepting submissions.")
     if payload.language not in set(LANGUAGES):
         raise AppError(422, "validation_error", "Unsupported language.", {"fields": [{"path": "body.language", "code": "invalid_enum"}]})
     problem = store.get_problem(problem_id)
@@ -580,7 +578,7 @@ def create_submission(contest_id: str, problem_id: str, payload: SubmissionCreat
             if participant.get("is_preview") else
             store.create_submission(
                 contest_id, problem_id, str(participant["member"].email), payload.language, payload.source_code,
-                actor_account_id=participant.get("_sso_actor_account_id"),
+                actor_account_id=participant.get("_sso_actor_account_id"), enforce_live_window=True,
             )
         )
     except ValueError as error:

@@ -141,7 +141,7 @@ def _contest_detail_data(contest_id: str, request: Request):
     participant = _contest_participant(contest, request)
     return {
         "contest": contest_payload_for_view(contest, participant),
-        "problem_restriction": effective_problem_restriction(participant["team"], participant["member"]).value if participant else "none",
+        "problem_restriction": effective_problem_restriction(contest, participant["team"], participant["member"]).value if participant else "none",
         "divisions": [division.model_dump(mode="json") for division in store.contest_divisions(contest_id)],
         **(store.contest_participation_counts(contest_id) if participation_counts_visible(contest) else {}),
     }, contest_credit_assignments(contest)
