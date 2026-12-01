@@ -66,12 +66,14 @@ AUDIT_REDACTED_KEYS = {
     "session_token",
     "source_code",
     "token",
+    "webhook_url",
 }
 AUDIT_TRUNCATE_STRING_LENGTH = 4000
 ID_SEGMENT_PATTERN = re.compile(
     r"/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
     re.IGNORECASE,
 )
+DISCORD_WEBHOOK_AUDIT_PATH = re.compile(r"/api/operator/contests/[^/]+/board/discord-webhooks(?:/[^/]+)?/?")
 
 cors_origins = [origin.strip() for origin in settings.cors_allow_origins.split(",") if origin.strip()]
 CONTEST_REMINDERS_PATH = f"/api{public.CONTEST_REMINDERS_PATH}"
@@ -171,6 +173,12 @@ def _audit_contest_id(path: str) -> str | None:
 
 
 def _audit_action(method: str, path: str) -> str:
+    if DISCORD_WEBHOOK_AUDIT_PATH.fullmatch(path):
+        return {
+            "POST": "Discord 질문 알림 추가",
+            "PATCH": "Discord 질문 알림 수정",
+            "DELETE": "Discord 질문 알림 연결 해제",
+        }.get(method.upper(), "Discord 질문 알림 설정")
     if method.upper() == "POST" and re.fullmatch(r"/api/operator/contests/[^/]+/operators/[^/]+/account:replace", path):
         return "운영자 계정 변경"
     if method.upper() == "POST" and re.search(r"/editor-problems/[a-f0-9]{32}/updates:preview$", path):
@@ -413,11 +421,13 @@ async def operational_audit_middleware(request: Request, call_next):
         # operational audit entry or an operator-visit write before approval.
         return await call_next(request)
     scope = _audit_scope(path)
+    secret_settings = DISCORD_WEBHOOK_AUDIT_PATH.fullmatch(path)
     payload_details: dict[str, Any] = {}
     account = None
     before = None
     if request.method.upper() in AUDITED_METHODS and scope:
-        request, payload_details = await _audit_request_payload(request)
+        if not secret_settings:
+            request, payload_details = await _audit_request_payload(request)
         payload_details["entities"] = _audit_path_entities(path)
         before = await run_in_threadpool(_audit_existing_values, path, payload_details.get("body"))
         payload_details["schema_version"] = 2
@@ -481,7 +491,7 @@ async def operational_audit_middleware(request: Request, call_next):
             "contest_title": await run_in_threadpool(_audit_contest_title, contest_id),
             **_audit_mapping(extra),
         }
-        if request.url.query:
+        if request.url.query and not secret_settings:
             details["query"] = request.url.query
         actor_role = None
         if account:

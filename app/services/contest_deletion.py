@@ -6,6 +6,7 @@ from app.models import now_utc
 from app.orm_models import (ContestRow, JudgeJobRow, MailQueueItemRow, NotificationRow,
     ParticipantPreviewSessionRow, TeamMemberRow, TeamSessionRow)
 from app.services.errors import AppError, not_found
+from app.services.discord_webhooks import clear_settings as clear_discord_webhook
 
 
 def delete_contest(contest_id: str, confirm_title: str):
@@ -24,6 +25,7 @@ def delete_contest(contest_id: str, confirm_title: str):
         if busy:
             raise AppError(409, "contest_judging", "진행 중이거나 대기 중인 채점이 있습니다. 채점이 끝난 뒤 삭제하세요.")
         contest.deleted_at = now
+        clear_discord_webhook(db, contest_id)
         db.execute(update(TeamSessionRow).where(TeamSessionRow.contest_id == contest_id, TeamSessionRow.revoked_at.is_(None)).values(revoked_at=now))
         db.execute(update(TeamMemberRow).where(TeamMemberRow.contest_id == contest_id).values(active_sessions=0, session_revoked_at=now))
         db.execute(delete(ParticipantPreviewSessionRow).where(ParticipantPreviewSessionRow.contest_id == contest_id))

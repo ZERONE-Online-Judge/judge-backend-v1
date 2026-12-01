@@ -547,6 +547,32 @@ class ParticipantPreviewSessionRow(Base):
     division_id: Mapped[str] = mapped_column(ForeignKey("contest_divisions.division_id", ondelete="CASCADE"))
 
 
+class ContestDiscordWebhookRow(Base):
+    __tablename__ = "contest_discord_webhooks"
+    __table_args__ = (UniqueConstraint("contest_id", "endpoint_fingerprint", name="uq_contest_discord_webhook_endpoint"),)
+
+    webhook_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    contest_id: Mapped[str] = mapped_column(ForeignKey("contests.contest_id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(80))
+    encrypted_url: Mapped[str] = mapped_column(Text)
+    endpoint_fingerprint: Mapped[str] = mapped_column(String(64))
+    generation: Mapped[str] = mapped_column(String(36), default=new_id)
+    retry_not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class ContestDiscordDeliveryRow(Base):
+    __tablename__ = "contest_discord_deliveries"
+    __table_args__ = (Index("ix_contest_discord_deliveries_due", "next_attempt_at", "contest_question_id", "webhook_id"),)
+
+    contest_question_id: Mapped[str] = mapped_column(ForeignKey("contest_questions.contest_question_id", ondelete="CASCADE"), primary_key=True)
+    webhook_id: Mapped[str] = mapped_column(ForeignKey("contest_discord_webhooks.webhook_id", ondelete="CASCADE"), primary_key=True, index=True)
+    webhook_generation: Mapped[str] = mapped_column(String(36))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    lease_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
 class ParticipantPreviewQuestionRow(Base):
     __tablename__ = "participant_preview_questions"
 

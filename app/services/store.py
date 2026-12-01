@@ -3371,6 +3371,8 @@ class DbStore:
             return visible_questions
 
     def create_question(self, contest_id: str, participant: dict, title: str, body: str, visibility: str | None = None, comment_scope: str | None = None) -> ContestQuestion:
+        from app.services.discord_webhooks import enqueue_question
+
         with self._session() as db:
             contest = db.scalar(select(ContestRow).where(ContestRow.contest_id == contest_id).with_for_update())
             if not contest:
@@ -3387,6 +3389,7 @@ class DbStore:
                 comment_scope=comment_scope,
             )
             db.add(row)
+            enqueue_question(db, row)
             db.commit()
             db.refresh(row)
             return _question_for_view(row, db)

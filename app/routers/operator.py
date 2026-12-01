@@ -4,13 +4,13 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Query, Request, UploadFile
-from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+from pydantic import BaseModel, EmailStr, Field, SecretStr, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 from app.problem_languages import ProblemStatements, StatementTranslation, validate_statement_fields
 from app.presentation_alerts import AlertMinutes, default_alert_minutes
 
 from app.models import ContestAffiliationName, ContestResourceAccess, ContestStatus, ContestVisibility, ProblemAsset, ScoreboardFreezeMode, ScoreboardReleaseMode, SubmissionStatus, TeamMemberRole, now_utc
-from app.services import upload_limits
+from app.services import discord_webhooks, upload_limits
 from app.services.authz import has_contest_permission, is_contest_master, require_contest_staff, require_staff
 from app.services.access_logging import write_access_log
 from app.services.automatic_notices import time_update_notice_body
@@ -33,6 +33,8 @@ from app.services.request_sessions import request_database
 from app.services.submission_status import PENDING, read_status_snapshot, submission_versions, wait_for_submission_changes
 
 router = APIRouter(tags=["operator"], route_class=ChangeNoticeRoute)
+DISCORD_WEBHOOKS_PATH = "/operator/contests/{contest_id}/board/discord-webhooks"
+DISCORD_WEBHOOK_PATH = DISCORD_WEBHOOKS_PATH + "/{webhook_id}"
 
 
 @router.get("/operator/contests/{contest_id}/mail-logs/{mail_id}/preview")
@@ -215,6 +217,20 @@ class ContestAnswerUpdateRequest(BaseModel):
 class ContestQuestionUpdateRequest(BaseModel):
     visibility: str | None = None
     comment_scope: Literal["all", "operators"] | None = None
+
+
+class ContestDiscordWebhookUpdateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    webhook_url: SecretStr | None = Field(default=None, min_length=1, max_length=512)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def strip_name(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class ContestDiscordWebhookCreateRequest(ContestDiscordWebhookUpdateRequest):
+    webhook_url: SecretStr = Field(min_length=1, max_length=512)
 
 
 class OperatorTestSubmissionRequest(BaseModel):
@@ -895,6 +911,34 @@ async def operator_board(contest_id: str, request: Request):
     if contest_id not in store.contests:
         raise not_found()
     return page(request, [question.model_dump(mode="json") for question in store.questions_for_view(contest_id, operator=True)])
+
+
+@router.get(DISCORD_WEBHOOKS_PATH)
+def list_contest_discord_webhooks(contest_id: str, request: Request):
+    require_contest_staff(request, contest_id, "contest.board.question.manage")
+    return ok(request, {"webhooks": discord_webhooks.list_settings(contest_id)})
+
+
+@router.post(DISCORD_WEBHOOKS_PATH)
+def add_contest_discord_webhook(contest_id: str, payload: ContestDiscordWebhookCreateRequest, request: Request):
+    require_contest_staff(request, contest_id, "contest.board.question.manage")
+    result = discord_webhooks.add_settings(contest_id, name=payload.name, webhook_url=payload.webhook_url.get_secret_value())
+    return ok(request, result)
+
+
+@router.patch(DISCORD_WEBHOOK_PATH)
+def update_contest_discord_webhook(contest_id: str, webhook_id: str, payload: ContestDiscordWebhookUpdateRequest, request: Request):
+    require_contest_staff(request, contest_id, "contest.board.question.manage")
+    result = discord_webhooks.update_settings(contest_id, webhook_id, name=payload.name,
+        webhook_url=payload.webhook_url.get_secret_value() if payload.webhook_url is not None else None)
+    return ok(request, result)
+
+
+@router.delete(DISCORD_WEBHOOK_PATH)
+def delete_contest_discord_webhook(contest_id: str, webhook_id: str, request: Request):
+    require_contest_staff(request, contest_id, "contest.board.question.manage")
+    discord_webhooks.delete_settings(contest_id, webhook_id)
+    return ok(request, {"deleted": True})
 
 
 @router.patch("/operator/contests/{contest_id}/boards/{question_id}")

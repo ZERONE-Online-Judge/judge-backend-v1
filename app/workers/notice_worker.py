@@ -6,6 +6,7 @@ from app.services.log_retention import cleanup_expired_logs
 from app.services.notifications import cleanup_expired_notifications
 from app.services.auth_cleanup import cleanup_expired_auth
 from app.services.editor_judging import maintenance as cleanup_editor_judging
+from app.services.discord_webhooks import process_next as deliver_discord_question
 
 from app.services.store import store
 from app.settings import settings
@@ -68,8 +69,24 @@ async def run_forever() -> None:
         await asyncio.sleep(settings.notice_worker_poll_interval_seconds)
 
 
+async def run_discord_forever() -> None:
+    while True:
+        try:
+            delivered = await asyncio.to_thread(deliver_discord_question)
+        except Exception as exc:
+            print(f"[notice-worker] Discord delivery failed: {type(exc).__name__}", flush=True)
+            delivered = False
+        await asyncio.sleep(0.1 if delivered else settings.notice_worker_poll_interval_seconds)
+
+
+async def run_notice_and_discord() -> None:
+    async with asyncio.TaskGroup() as workers:
+        workers.create_task(run_forever())
+        workers.create_task(run_discord_forever())
+
+
 def main() -> None:
-    asyncio.run(run_forever())
+    asyncio.run(run_notice_and_discord())
 
 
 if __name__ == "__main__":
