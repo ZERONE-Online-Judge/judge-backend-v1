@@ -238,6 +238,56 @@ def request_completed(c):
         ai.request_analysis(c["cid"], c["pid"], sid)
 
 
+def test_runtime_error_verification_upload_and_result(context, monkeypatch):
+    from app.services import request_sessions
+
+    c = context
+    monkeypatch.setattr(request_sessions, "SessionLocal", c["sessions"])
+    owner = c["headers"]["owner"]
+    filename = "runtime_error.py"
+    source = "raise RuntimeError('verification test')\n"
+    presigned = client.post(
+        f"/api/operator/contests/{c['cid']}/storage/presign-upload",
+        headers=owner,
+        json={
+            "category": f"problems/{c['pid']}/verification-solutions/runtime_error",
+            "filename": filename,
+            "content_type": "text/plain",
+        },
+    )
+    assert presigned.status_code == 200, presigned.text
+    upload = presigned.json()["data"]
+    assert client.put(upload["upload_url"], content=source.encode()).status_code == 200
+    created = client.post(
+        c["base"] + "/assets",
+        headers=owner,
+        json={
+            "original_filename": filename,
+            "storage_key": upload["storage_key"],
+            "mime_type": "text/plain",
+            "file_size": len(source.encode()),
+            "sha256": hashlib.sha256(source.encode()).hexdigest(),
+        },
+    )
+    assert created.status_code == 200, created.text
+    asset = created.json()["data"]
+
+    sid = submit(
+        c | {"source": source, "aid": asset["asset_id"]},
+        expected_status=SubmissionStatus.RUNTIME_ERROR,
+    )
+    history = client.get(c["base"] + "/verification-runs", headers=owner)
+    assert history.status_code == 200, history.text
+    run = history.json()["data"]["runs"][0]
+    assert run["submission"]["submission_id"] == sid
+    assert run["expected_status"] == run["submission"]["status"] == "runtime_error"
+    assert run["execution"]["full_suite_complete"] is True
+    assert run["execution"]["observed_statuses"] == ["runtime_error"]
+    matched = client.post(c["base"] + f"/verification-runs/{sid}/analysis", headers=owner)
+    assert matched.status_code == 409
+    assert matched.json()["error"]["code"] == "verification_no_mismatch"
+
+
 def test_completed_mismatch_and_views_never_start_an_unrequested_analysis(context):
     c = context
     sid = submit(c)

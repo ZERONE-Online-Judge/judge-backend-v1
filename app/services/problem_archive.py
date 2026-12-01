@@ -25,7 +25,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.database import SessionLocal
-from app.models import Problem, now_utc
+from app.models import Problem, VERIFICATION_EXPECTED_STATUSES, now_utc
 from app.orm_models import BundleWarmQueueItemRow, ContestDivisionRow, ContestRow, ProblemAssetRow, ProblemRow, TestcaseRow, TestcaseSetRow
 from app.services.errors import AppError, not_found
 from app.services.storage import object_storage
@@ -38,7 +38,9 @@ MAX_ENTRIES = 20_000
 CHUNK = 1024 * 1024
 PACKAGE_ROLES = {'main-solution', 'brute-solution', 'wrong-solution', 'checker', 'validator',
                  'generator', 'manual-input', 'test-script', 'package-resource', 'interactor'}
-VERIFICATION_KINDS = {'accepted', 'wrong_answer', 'time_limit_exceeded', 'memory_limit_exceeded'}
+VERIFICATION_ASSET_CATEGORIES = frozenset(
+    f'verification-solutions/{status}' for status in VERIFICATION_EXPECTED_STATUSES
+)
 log = logging.getLogger(__name__)
 
 
@@ -116,7 +118,7 @@ class ArchiveAsset(ArchiveModel):
     @field_validator('category')
     @classmethod
     def category_allowed(cls, value):
-        if value not in {'assets', 'editorial-assets'} and value not in {f'package-files/{r}' for r in PACKAGE_ROLES} and value not in {f'verification-solutions/{k}' for k in VERIFICATION_KINDS}:
+        if value not in {'assets', 'editorial-assets'} and value not in {f'package-files/{r}' for r in PACKAGE_ROLES} and value not in VERIFICATION_ASSET_CATEGORIES:
             raise ValueError('Unknown asset category')
         return value
 
@@ -155,7 +157,7 @@ class Manifest(ArchiveModel):
 def _category(key: str) -> str:
     if '/editorial-assets/' in key:
         return 'editorial-assets'
-    for category in [*(f'package-files/{r}' for r in PACKAGE_ROLES), *(f'verification-solutions/{k}' for k in VERIFICATION_KINDS)]:
+    for category in [*(f'package-files/{r}' for r in PACKAGE_ROLES), *VERIFICATION_ASSET_CATEGORIES]:
         if f'/{category}/' in key:
             return category
     for role in PACKAGE_ROLES:

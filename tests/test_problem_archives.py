@@ -227,17 +227,27 @@ def test_editor_multilingual_zip_imports_into_zoj(context):
 
 
 def test_round_trip_restores_all_bytes_metadata_versions_and_references(context):
-    c=context;content=export(c)
+    c=context
+    runtime_error_source = b"raise RuntimeError('verification test')\n"
+    runtime_error_key = f"contests/{c['cid']}/problems/{c['pid']}/verification-solutions/runtime_error/error.py"
+    object_storage.write_bytes(runtime_error_key, runtime_error_source)
+    store.create_problem_asset(
+        c['cid'], c['pid'], 'error.py', runtime_error_key, 'text/plain',
+        len(runtime_error_source), hashlib.sha256(runtime_error_source).hexdigest(),
+    )
+    content=export(c)
     preview=upload(c,content);assert preview.status_code==200,preview.text
-    details=preview.json()['data'];assert details['example_count']==1;assert details['asset_count']==4;assert details['testcase_count']==2
+    details=preview.json()['data'];assert details['example_count']==1;assert details['asset_count']==5;assert details['testcase_count']==2
     assert [v['is_active'] for v in details['testcase_sets']]==[False,True]
     imported=upload(c,content,'import');assert imported.status_code==200,imported.text
     problem=imported.json()['data'];assert problem['division_id']==c['division'];assert problem['problem_code']=='B';assert problem['language_resource_limits']['java8']['time_limit_ms']==3000
     assert c['pid'] not in problem['statement'];assert 'expires=' not in problem['statement']
     assets=store.problem_assets_for_problem(c['cid'],problem['problem_id']);image=next(a for a in assets if a.mime_type=='image/png')
     assert f'asset://{image.asset_id}' in problem['statement'] and f'asset://{image.asset_id}' in problem['editorial']
-    assert len(assets)==4
+    assert len(assets)==5
     assert any('/verification-solutions/wrong_answer/' in a.storage_key for a in assets)
+    error = next(a for a in assets if '/verification-solutions/runtime_error/' in a.storage_key)
+    assert object_storage.read_bytes(error.storage_key) == runtime_error_source
     assert any('/package-files/package-resource/' in a.storage_key for a in assets)
     for asset in assets:assert hashlib.sha256(object_storage.read_bytes(asset.storage_key)).hexdigest()==asset.sha256
     versions=store.testcase_sets_for_problem(c['cid'],problem['problem_id'])

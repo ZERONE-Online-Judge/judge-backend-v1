@@ -22,7 +22,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.database import SessionLocal
-from app.models import now_utc
+from app.models import VERIFICATION_EXPECTED_STATUSES as EXPECTED, now_utc
 from app.orm_models import (
     ProblemAssetRow,
     ProblemRow,
@@ -38,7 +38,6 @@ from app.services.storage import object_storage
 from app.settings import settings
 
 PROMPT_VERSION = "verification-review-v1"
-EXPECTED = {"accepted", "wrong_answer", "time_limit_exceeded", "memory_limit_exceeded"}
 PENDING = {"waiting", "preparing", "judging"}
 MAX_SOURCE_BYTES = 1024 * 1024
 

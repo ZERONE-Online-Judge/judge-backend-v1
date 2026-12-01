@@ -82,6 +82,11 @@ JUDGE_FINAL_STATUSES = frozenset({
     SubmissionStatus.MEMORY_LIMIT_EXCEEDED, SubmissionStatus.OUTPUT_LIMIT_EXCEEDED,
     SubmissionStatus.SYSTEM_ERROR,
 })
+VERIFICATION_EXPECTED_STATUSES = frozenset({
+    SubmissionStatus.ACCEPTED, SubmissionStatus.WRONG_ANSWER,
+    SubmissionStatus.TIME_LIMIT_EXCEEDED, SubmissionStatus.MEMORY_LIMIT_EXCEEDED,
+    SubmissionStatus.RUNTIME_ERROR,
+})
 
 
 class TeamMemberRole(StrEnum):
