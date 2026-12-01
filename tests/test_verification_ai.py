@@ -429,6 +429,25 @@ def test_linked_submission_rejects_mismatched_source_and_unprivileged_link(conte
         assert db.scalar(select(func.count()).select_from(ai.Run)) == 0
 
 
+def test_verification_history_preserves_extensionless_asset_language(context):
+    c = context
+    with c["sessions"]() as db:
+        asset = db.get(ProblemAssetRow, c["aid"])
+        asset.original_filename = "wrong-solution"
+        asset.source_language = "python311"
+        db.commit()
+    submit(c)
+
+    history = client.get(c["base"] + "/verification-runs", headers=c["headers"]["owner"])
+    assets = client.get(c["base"] + "/assets", headers=c["headers"]["owner"])
+    assert history.status_code == assets.status_code == 200
+    saved_asset = history.json()["data"]["runs"][0]["asset"]
+    current_asset = next(item for item in assets.json()["data"] if item["asset_id"] == c["aid"])
+    assert saved_asset == {key: value for key, value in current_asset.items() if key != "download_url"}
+    assert saved_asset["original_filename"] == "wrong-solution"
+    assert saved_asset["source_language"] == "python311"
+
+
 def test_expected_verdict_and_unfinished_runs_never_trigger_ai(context):
     c = context
     submit(c, expected_status=SubmissionStatus.ACCEPTED)

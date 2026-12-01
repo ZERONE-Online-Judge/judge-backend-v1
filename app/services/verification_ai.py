@@ -254,6 +254,8 @@ def list_runs(cid, pid):
             .subquery()
         )
         from app.orm_models import VerificationExecutionRow as Execution
+        from app.services.store import _asset
+
         rows = db.execute(
             select(Run, SubmissionRow, Analysis, ProblemAssetRow, Execution.summary)
             .join(SubmissionRow, Run.submission_id == SubmissionRow.submission_id)
@@ -285,21 +287,7 @@ def list_runs(cid, pid):
             result.append(
                 {
                     "asset_id": run.asset_id,
-                    "asset": {
-                        name: getattr(asset, name)
-                        for name in (
-                            "asset_id",
-                            "contest_id",
-                            "problem_id",
-                            "original_filename",
-                            "storage_key",
-                            "mime_type",
-                            "file_size",
-                            "sha256",
-                            "asset_status",
-                            "created_at",
-                        )
-                    },
+                    "asset": _asset(asset).model_dump(mode="json"),
                     "expected_status": run.expected_status,
                     "execution": execution,
                     "snapshot_available": bool(run.context_hash),
