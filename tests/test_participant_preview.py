@@ -118,6 +118,8 @@ def test_precontest_real_routes_and_division_switch_without_real_team_creation(p
     options = client.get(c["auth"] + "/participant-preview", headers=token)
     assert options.status_code == 200
     assert options.json()["data"]["selected_division_id"] is None
+    assert options.json()["data"]["participant_count"] == 1
+    assert options.json()["data"]["team_count"] == 1
     assert client.get(c["base"] + "/workspace", headers=token).status_code == 404
     selection = select_division(c)
     assert selection["is_preview"] is True
@@ -136,10 +138,29 @@ def test_precontest_real_routes_and_division_switch_without_real_team_creation(p
     select_division(c, division=1)
     assert client.get(second_problem, headers=token).status_code == 200
     assert client.get(c["base"] + f"/problems/{c['problems'][0].problem_id}", headers=token).status_code == 404
-    assert client.get(c["auth"] + "/participant-preview", headers=token).json()["data"]["selected_division_id"] == c["divisions"][1].division_id
+    options = client.get(c["auth"] + "/participant-preview", headers=token).json()["data"]
+    assert options["selected_division_id"] == c["divisions"][1].division_id
+    assert options["participant_count"] == 1
+    assert options["team_count"] == 1
     with store._session() as db:
         assert db.scalar(select(func.count()).select_from(ParticipantTeamRow)) == team_count
         assert db.scalar(select(func.count()).select_from(TeamMemberRow)) == member_count
+
+
+def test_preview_respects_hidden_participation_counts_until_contest_starts(preview):
+    c = preview
+    store.update_contest_settings(c["cid"], hide_participation_counts_before_start=True)
+    token = headers(c["sessions"][0])
+    url = c["auth"] + "/participant-preview"
+    before = client.get(url, headers=token)
+    assert before.status_code == 200
+    assert "participant_count" not in before.json()["data"]
+    assert "team_count" not in before.json()["data"]
+    real_running(c)
+    running = client.get(url, headers=token)
+    assert running.status_code == 200
+    assert running.json()["data"]["participant_count"] == 1
+    assert running.json()["data"]["team_count"] == 1
 
 
 def test_preview_assets_hide_editorials_and_judge_files(preview):

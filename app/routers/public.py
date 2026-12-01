@@ -8,7 +8,7 @@ from app.models import now_utc
 from app.settings import settings
 from app.services.authz import bearer_token
 from app.services.contest_credits import contest_credit_assignments, contest_staff_credits
-from app.services.contest_visibility import contest_payload_for_view, visible_private_contest_ids, contest_has_ended
+from app.services.contest_visibility import contest_payload_for_view, participation_counts_visible, visible_private_contest_ids
 from app.services import core_judge_status, sso_client
 from app.services.errors import AppError, not_found
 from app.services.mail_templates import absolute_url, format_korean_datetime, render_branded_email
@@ -131,11 +131,7 @@ def _contest_detail_data(contest_id: str, request: Request):
     return {
         "contest": _contest_payload(contest, request),
         "divisions": [division.model_dump(mode="json") for division in store.contest_divisions(contest_id)],
-        **({} if (
-            contest.hide_participation_counts_before_start
-            and not contest_has_ended(contest)
-            and now_utc() < contest.start_at
-        ) else store.contest_participation_counts(contest_id)),
+        **(store.contest_participation_counts(contest_id) if participation_counts_visible(contest) else {}),
     }, contest_credit_assignments(contest)
 
 

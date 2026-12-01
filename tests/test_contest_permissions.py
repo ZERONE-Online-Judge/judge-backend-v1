@@ -68,6 +68,10 @@ def test_read_permission_matrix(context, role):
         allowed = role in {"owner", "master"} or permission is None or permission in permissions
         assert response.status_code == (200 if allowed else 403), (role, path, response.text)
     dashboard = client.get(c["prefix"] + "/dashboard", headers=c["tokens"][role]).json()["data"]
+    if role in {"owner", "master"} or "contest.participant.view" in permissions:
+        assert dashboard["participation_counts"] == {"participant_count": 0, "team_count": 0}
+    else:
+        assert "participation_counts" not in dashboard
     if role not in {"owner", "master", "staff_manager"}:
         assert dashboard["operators"] == []
     if role not in {"owner", "master", "submissions_viewer"}:

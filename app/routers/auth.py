@@ -7,6 +7,7 @@ from app.settings import settings
 from app.services.access_logging import general_role, write_access_log
 from app.services import contest_sso, sso_client
 from app.services.client_environment import request_environment
+from app.services.contest_visibility import participation_counts_visible
 from app.services.presentation_access import is_presentation_email
 from app.services.errors import AppError
 from app.services.authz import bearer_token, require_staff
@@ -550,6 +551,7 @@ def participant_preview_options(contest_id: str, request: Request, response: Res
         "divisions": [division.model_dump(mode="json") for division in store.contest_divisions(contest_id)],
         "is_preview": True,
         "selected_division_id": participant["division"].division_id if participant else None,
+        **(store.contest_participation_counts(contest_id) if participation_counts_visible(contest) else {}),
         "staff_credits": contest_staff_credits(contest_credit_assignments(contest)),
     })
 

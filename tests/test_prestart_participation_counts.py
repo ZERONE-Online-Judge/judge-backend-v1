@@ -37,7 +37,9 @@ def test_totals_policy_for_visitors_and_participants(context, hidden, phase):
             assert payload['team_count'] == 1
     dashboard = client.get(f"/api/operator/contests/{c['cid']}/dashboard", headers=c['owner'])
     assert dashboard.status_code == 200, dashboard.text
-    assert dashboard.json()['data']['participant_count'] == 1  # Existing team-based internal metric.
+    data = dashboard.json()['data']
+    assert data['participant_count'] == 1  # Existing team-based internal metric.
+    assert data['participation_counts'] == {'participant_count': 2, 'team_count': 1}
 
 
 def test_default_setting_roundtrip_and_exact_start_boundary(context, monkeypatch):
@@ -51,11 +53,11 @@ def test_default_setting_roundtrip_and_exact_start_boundary(context, monkeypatch
     })
     assert result.status_code == 200, result.text
     assert result.json()['data']['hide_participation_counts_before_start'] is True
-    from app.routers import public
-    monkeypatch.setattr(public, 'now_utc', lambda: start-timedelta(microseconds=1))
+    from app.services import contest_visibility
+    monkeypatch.setattr(contest_visibility, 'now_utc', lambda: start-timedelta(microseconds=1))
     path = f"/api/public/contests/{c['cid']}"
     assert 'team_count' not in client.get(path).json()['data']
-    monkeypatch.setattr(public, 'now_utc', lambda: start)
+    monkeypatch.setattr(contest_visibility, 'now_utc', lambda: start)
     assert client.get(path).json()['data']['team_count'] == 1
     assert client.patch(url, json={'hide_participation_counts_before_start': False}).status_code == 401
 

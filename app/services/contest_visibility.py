@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from app.models import ContestResourceAccess, ContestStatus, ContestVisibility, now_utc
+from app.models import Contest, ContestResourceAccess, ContestStatus, ContestVisibility, now_utc
 from app.services.errors import AppError
 
 
@@ -58,6 +58,14 @@ def contest_has_ended(contest) -> bool:
     if contest.status in {ContestStatus.DRAFT, ContestStatus.SCHEDULE_TBD}:
         return False
     return contest.status in {ContestStatus.ENDED, ContestStatus.FINALIZED, ContestStatus.ARCHIVED} or now_utc() >= _schedule_instant(contest.end_at)
+
+
+def participation_counts_visible(contest: Contest) -> bool:
+    if not contest.hide_participation_counts_before_start:
+        return True
+    if contest.status in {ContestStatus.DRAFT, ContestStatus.SCHEDULE_TBD}:
+        return False
+    return contest_has_ended(contest) or now_utc() >= _schedule_instant(contest.start_at)
 
 
 def _schedule_instant(value):

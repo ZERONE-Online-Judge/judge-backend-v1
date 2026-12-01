@@ -532,6 +532,7 @@ async def operator_dashboard(contest_id: str, request: Request):
     contest = store.contests.get(contest_id)
     if not contest:
         raise not_found()
+    can_view_participants = has_contest_permission(account, contest_id, "contest.participant.view")
     participant_teams = [
         team
         for team in store.teams.values()
@@ -542,7 +543,8 @@ async def operator_dashboard(contest_id: str, request: Request):
         {
             "contest": contest.model_dump(mode="json"),
             "divisions": [division.model_dump(mode="json") for division in store.contest_divisions(contest_id)],
-            "participant_count": len(participant_teams) if has_contest_permission(account, contest_id, "contest.participant.view") else 0,
+            "participant_count": len(participant_teams) if can_view_participants else 0,
+            **({"participation_counts": store.contest_participation_counts(contest_id)} if can_view_participants else {}),
             "submission_count": store.count_submissions(contest_id=contest_id) if has_contest_permission(account, contest_id, "contest.submission.view") else 0,
             "pending_jobs": store.count_judge_jobs(contest_id=contest_id, status="pending") if has_contest_permission(account, contest_id, "contest.submission.view") else 0,
             "operators": [_contest_staff_payload(item, contest_id) for item in store.contest_operator_accounts(contest_id)] if has_contest_permission(account, contest_id, "contest.staff.manage") else [],
@@ -551,7 +553,7 @@ async def operator_dashboard(contest_id: str, request: Request):
                     [team for team in participant_teams if team.division_id == division.division_id]
                 )
                 for division in store.contest_divisions(contest_id)
-            } if has_contest_permission(account, contest_id, "contest.participant.view") else {},
+            } if can_view_participants else {},
         },
     )
 
