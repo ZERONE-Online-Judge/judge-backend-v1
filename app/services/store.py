@@ -1003,9 +1003,11 @@ class DbStore:
             ).all()
             return {row.participant_team_id: _team(row) for row in rows}
 
-    def participant_teams_for_operator(self, contest_id: str) -> list[ParticipantTeam]:
+    def participant_teams_for_operator(
+        self, contest_id: str, *, participant_team_id: str | None = None,
+    ) -> list[ParticipantTeam]:
         with self._session() as db:
-            teams = db.scalars(
+            query = (
                 select(ParticipantTeamRow)
                 .options(selectinload(ParticipantTeamRow.members))
                 .where(
@@ -1013,7 +1015,10 @@ class DbStore:
                     ~ParticipantTeamRow.team_name.startswith(OPERATOR_TEST_TEAM_PREFIX),
                 )
                 .order_by(ParticipantTeamRow.team_name)
-            ).all()
+            )
+            if participant_team_id is not None:
+                query = query.where(ParticipantTeamRow.participant_team_id == participant_team_id)
+            teams = db.scalars(query).all()
             member_ids = [
                 member.team_member_id
                 for team in teams

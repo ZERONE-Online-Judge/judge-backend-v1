@@ -3,13 +3,13 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Query, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Query, Request, Response, UploadFile
 from pydantic import BaseModel, EmailStr, Field, SecretStr, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 from app.problem_languages import ProblemStatements, StatementTranslation, validate_statement_fields
 from app.presentation_alerts import AlertMinutes, default_alert_minutes
 
-from app.models import ContestAffiliationName, ContestResourceAccess, ContestStatus, ContestVisibility, ProblemAsset, ProblemRestriction, ScoreboardFreezeMode, ScoreboardReleaseMode, SubmissionStatus, TeamMemberRole, now_utc
+from app.models import ContestAffiliationName, ContestResourceAccess, ContestStatus, ContestVisibility, ParticipantTeam, ProblemAsset, ProblemRestriction, ScoreboardFreezeMode, ScoreboardReleaseMode, SubmissionStatus, TeamMemberRole, now_utc
 from app.services import discord_webhooks, upload_limits
 from app.services.authz import has_contest_permission, is_contest_master, require_contest_staff, require_staff
 from app.services.access_logging import write_access_log
@@ -1046,20 +1046,41 @@ async def delete_answer(contest_id: str, question_id: str, answer_id: str, reque
     return ok(request, {"contest_answer_id": answer_id, "deleted": True})
 
 
+def _operator_participant_payload(team: ParticipantTeam, sessions: dict) -> dict:
+    division = store.get_division(team.contest_id, team.division_id)
+    item = team.model_dump(mode="json")
+    for member in item["members"]:
+        member["sessions"] = sessions.get(member["team_member_id"], [])
+    item["division"] = division.model_dump(mode="json") if division else None
+    return item
+
+
 @router.get("/operator/contests/{contest_id}/participants")
 async def participants(contest_id: str, request: Request):
     require_contest_staff(request, contest_id, "contest.participant.view")
     from app.services.client_environment import operator_participant_sessions
     with store._session() as db:
         sessions = operator_participant_sessions(db, contest_id)
-    items = []
-    for team in store.participant_teams_for_operator(contest_id):
-        division = store.get_division(contest_id, team.division_id)
-        item = team.model_dump(mode="json")
-        for member in item["members"]:
-            member["sessions"] = sessions.get(member["team_member_id"], [])
-        items.append({**item, "division": division.model_dump(mode="json") if division else None})
-    return page(request, items)
+    return page(request, [
+        _operator_participant_payload(team, sessions)
+        for team in store.participant_teams_for_operator(contest_id)
+    ])
+
+
+@router.get("/operator/contests/{contest_id}/participants/{participant_team_id}")
+async def participant_team_detail(contest_id: str, participant_team_id: str, request: Request, response: Response):
+    require_contest_staff(request, contest_id, "contest.participant.view")
+    teams = store.participant_teams_for_operator(contest_id, participant_team_id=participant_team_id)
+    if not teams:
+        raise not_found()
+    team = teams[0]
+    from app.services.client_environment import operator_participant_sessions
+    with store._session() as db:
+        sessions = operator_participant_sessions(
+            db, contest_id, member_ids=[member.team_member_id for member in team.members],
+        )
+    response.headers["Cache-Control"] = "private, no-store"
+    return ok(request, _operator_participant_payload(team, sessions))
 
 
 @router.post("/operator/contests/{contest_id}/participants")

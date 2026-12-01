@@ -125,14 +125,19 @@ def active_user_sessions(db, email):
     return latest_descriptions(rows)
 
 
-def operator_participant_sessions(db, contest_id):
+def operator_participant_sessions(db, contest_id, *, member_ids: list[str] | None = None):
     """Only team-session rows for this contest, bounded per participant."""
     from app.orm_models import TeamSessionRow
+    if member_ids == []:
+        return {}
     ranked = select(TeamSessionRow.team_session_id, func.row_number().over(
         partition_by=TeamSessionRow.team_member_id,
         order_by=func.coalesce(TeamSessionRow.last_seen_at, TeamSessionRow.issued_at).desc()).label("position"))
     ranked = ranked.where(TeamSessionRow.contest_id == contest_id,
-        TeamSessionRow.revoked_at.is_(None), TeamSessionRow.expires_at > now_utc()).subquery()
+        TeamSessionRow.revoked_at.is_(None), TeamSessionRow.expires_at > now_utc())
+    if member_ids is not None:
+        ranked = ranked.where(TeamSessionRow.team_member_id.in_(member_ids))
+    ranked = ranked.subquery()
     rows = db.scalars(select(TeamSessionRow).join(ranked, ranked.c.team_session_id == TeamSessionRow.team_session_id)
         .where(ranked.c.position <= SESSION_DESCRIPTION_LIMIT)
         .order_by(func.coalesce(TeamSessionRow.last_seen_at, TeamSessionRow.issued_at).desc()))

@@ -62,6 +62,43 @@ def context(monkeypatch, tmp_path):
         'base': f'/api/contests/{cid}', 'operator': f'/api/operator/contests/{cid}/participants/{team.participant_team_id}'}
 
 
+def test_operator_team_detail_matches_roster_and_enforces_contest_scope(context):
+    c = context
+    other_contest = store.create_contest(
+        'Other contest', 'Test', 'Access test', status=ContestStatus.RUNNING,
+        start_at=now_utc() - timedelta(hours=1), end_at=now_utc() + timedelta(hours=2),
+    )
+    store.upsert_contest_operator(other_contest.contest_id, f'other-owner-{uuid4().hex}@zoj.com', 'Owner')
+    manager_email = f'roster-manager-{uuid4().hex}@zoj.com'
+    for contest_id in (c['cid'], other_contest.contest_id):
+        store.upsert_contest_operator(contest_id, manager_email, 'Roster manager', ['participants_manager'])
+    manager = login(manager_email)
+    scoreboard_email = f'scoreboard-viewer-{uuid4().hex}@zoj.com'
+    store.upsert_contest_operator(c['cid'], scoreboard_email, 'Scoreboard viewer', ['scoreboard_viewer'])
+    scoreboard_viewer = login(scoreboard_email)
+
+    assert client.get(c['operator']).status_code == 401
+    assert client.get(c['operator'], headers=scoreboard_viewer).status_code == 403
+    assert client.get(c['operator'], headers=c['legacy']).status_code == 401
+
+    response = client.get(c['operator'], headers=manager)
+    assert response.status_code == 200, response.text
+    assert response.headers['cache-control'] == 'private, no-store'
+    detail = response.json()['data']
+    participant_list = f"/api/operator/contests/{c['cid']}/participants"
+    roster = client.get(participant_list, headers=manager).json()['data']
+    assert detail == next(team for team in roster if team['participant_team_id'] == c['team'].participant_team_id)
+    assert detail['division']['division_id'] == c['division'].division_id
+    assert {member['email'] for member in detail['members']} == set(c['emails'][:2])
+    leader = next(member for member in detail['members'] if member['email'] == c['emails'][0])
+    assert leader['active_sessions'] > 0
+    assert leader['sessions'][0]['contest_id'] == c['cid']
+
+    assert client.get(f'{participant_list}/{uuid4()}', headers=manager).status_code == 404
+    wrong_contest = f"/api/operator/contests/{other_contest.contest_id}/participants/{c['team'].participant_team_id}"
+    assert client.get(wrong_contest, headers=manager).status_code == 404
+
+
 def set_access(c, blocked, *, member=None, reason=' 운영 정책 확인 '):
     path = c['operator'] + (f'/members/{member.team_member_id}' if member else '') + '/access'
     response = client.patch(path, headers=c['owner'], json={'blocked': blocked, 'reason': reason})
