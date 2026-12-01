@@ -62,6 +62,7 @@ def test_connections_are_scoped_durable_and_only_sent_once(setup):
     assert {path for path, _ in messages} == {discord._webhook_path(FIRST), discord._webhook_path(SECOND)}
     for _, message in messages:
         assert message["allowed_mentions"] == {"parse": []}
+        assert message["content"] == "대회 · Contest @everyone"
         embed = message["embeds"][0]
         assert embed["title"] == "Discord 웹훅 연결 · Contest @everyone"
         assert embed["url"] == "https://contest.example.test/operator/contests/test/board"
@@ -101,6 +102,7 @@ def test_existing_scoreboard_offsets_start_freeze_and_end(setup):
     clock.now = END
     assert _tick()
     assert not _tick()
+    assert all(message["content"] == "대회 · Contest @everyone" for _, message in messages)
     assert [message["embeds"][0]["description"] for _, message in messages] == [
         "대회가 시작되었습니다.",
         "스코어보드 프리즈 30분 전입니다.",

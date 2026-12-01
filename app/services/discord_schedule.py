@@ -220,10 +220,9 @@ def _load_delivery(claim: Claim) -> tuple[str, dict] | None:
             if description is None:
                 return None
             href = f"{contest_path}/scoreboard"
-        return path, {
-            "embeds": [{"title": title, "description": description, "url": absolute_url(href)}],
-            "allowed_mentions": {"parse": []},
-        }
+        return path, discord.alert_message(contest.title, embed={
+            "title": title, "description": description, "url": absolute_url(href),
+        })
 
 
 def process_next() -> bool:

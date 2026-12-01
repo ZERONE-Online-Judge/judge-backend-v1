@@ -52,12 +52,14 @@ def _cipher() -> Fernet:
     return Fernet(base64.urlsafe_b64encode(key))
 
 
-def _require_contest(db: Session, contest_id: str, *, lock: bool = False) -> None:
-    statement = select(ContestRow.contest_id).where(ContestRow.contest_id == contest_id)
+def _require_contest(db: Session, contest_id: str, *, lock: bool = False) -> str:
+    statement = select(ContestRow.title).where(ContestRow.contest_id == contest_id)
     if lock:
         statement = statement.with_for_update()
-    if db.scalar(statement) is None:
+    title = db.scalar(statement)
+    if title is None:
         raise not_found()
+    return title
 
 
 def _prepare_endpoint(webhook_url: str) -> tuple[bytes, str]:
@@ -200,7 +202,7 @@ def _delay_endpoint(db: Session, webhook_id: str, generation: str, retry_at: dat
 
 def send_test_message(contest_id: str, webhook_id: str) -> None:
     with SessionLocal() as db:
-        _require_contest(db, contest_id)
+        contest_title = _require_contest(db, contest_id)
         webhook = _require_webhook(db, contest_id, webhook_id)
         path = _stored_path(webhook.encrypted_url)
         if path is None:
@@ -216,10 +218,9 @@ def send_test_message(contest_id: str, webhook_id: str) -> None:
         generation = webhook.generation
         db.commit()
 
-    status, retry_after = _post(path, {
-        "content": "**ZOJ Discord 알림 테스트**\n이 채널에서 대회 일정과 게시판 질문 알림을 받을 수 있습니다.",
-        "allowed_mentions": {"parse": []},
-    })
+    status, retry_after = _post(path, alert_message(
+        contest_title, "**ZOJ Discord 알림 테스트**\n이 채널에서 대회 일정과 게시판 질문 알림을 받을 수 있습니다.",
+    ))
     if 200 <= status < 300:
         return
     if status == 429:
@@ -284,6 +285,18 @@ def _plain_text(value: str, limit: int) -> str:
     return encoded[: (limit - 1) * 2].decode("utf-16-le", errors="ignore") + "…"
 
 
+def alert_message(contest_title: str, content: str = "", *, embed: dict | None = None) -> dict:
+    # Put the name in message content so notification previews can display it.
+    title = _plain_text(" ".join(contest_title.split()), 512)
+    message = {
+        "content": f"대회 · {title}\n{content}" if content else f"대회 · {title}",
+        "allowed_mentions": {"parse": []},
+    }
+    if embed is not None:
+        message["embeds"] = [embed]
+    return message
+
+
 def _board_link(contest_id: str, question_id: str) -> str:
     query = urlencode({"questionId": question_id})
     return absolute_url(f"/operator/contests/{quote(contest_id, safe='')}/board?{query}")
@@ -299,16 +312,12 @@ def _message(contest_id: str, question_id: str, contest_title: str, title: str, 
         fields.append({"name": "질문자", "value": _plain_text(author_name, 256), "inline": True})
     if team_name:
         fields.append({"name": "팀", "value": _plain_text(team_name, 256), "inline": True})
-    return {
-        "content": "새 대회 질문이 등록됐습니다.",
-        "embeds": [{
-            "title": _plain_text(title, 256),
-            "description": _plain_text(body, 4096),
-            "url": _board_link(contest_id, question_id),
-            "fields": fields,
-        }],
-        "allowed_mentions": {"parse": []},
-    }
+    return alert_message(contest_title, "새 대회 질문이 등록됐습니다.", embed={
+        "title": _plain_text(title, 256),
+        "description": _plain_text(body, 4096),
+        "url": _board_link(contest_id, question_id),
+        "fields": fields,
+    })
 
 
 def _load_delivery(question_id: str, webhook_id: str, lease_id: str) -> tuple[str, dict] | None:

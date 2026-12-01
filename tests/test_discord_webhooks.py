@@ -125,6 +125,7 @@ def test_sends_question_details_without_account_email_or_mentions(db_sessions, m
     assert {path for path, _ in messages} == {discord._webhook_path(url) for url in (FIRST_URL, SECOND_URL)}
     message = messages[0][1]
     assert messages[1][1] == message
+    assert message["content"] == "대회 · Contest first\n새 대회 질문이 등록됐습니다."
     embed = message["embeds"][0]
     assert embed["title"] == "Question title"
     assert embed["description"] == "question body @everyone"
@@ -281,8 +282,10 @@ def test_rate_limit_delay_uses_header_or_small_discord_json():
 
 
 def test_unicode_and_escaped_question_stay_inside_discord_embed_budget():
-    payload = discord._message("first", "question", "Contest", "**line**", "🎉" * 5000,
+    contest_title = "🎉" * 253 + "**"
+    payload = discord._message("first", "question", contest_title, "**line**", "🎉" * 5000,
         "Author", "Team", public=False)
+    assert payload["content"].splitlines()[0] == "대회 · " + "🎉" * 253 + r"\*\*"
     embed = payload["embeds"][0]
     assert embed["title"] == r"\*\*line\*\*"
     assert embed["description"].endswith("…")

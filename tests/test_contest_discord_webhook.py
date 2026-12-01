@@ -191,5 +191,6 @@ def test_webhook_test_uses_only_selected_destination_and_reports_failures(contex
         "/api/v10" + value.removeprefix("https://discord.com/api") for value in (WEBHOOK, SECOND_WEBHOOK)
     ]
     assert all(message["allowed_mentions"] == {"parse": []} for _, message in calls)
+    assert all(message["content"].splitlines()[0] == f"대회 · {c['contest'].title}" for _, message in calls)
     assert all("알림 테스트" in message["content"] for _, message in calls)
     assert len(client.get(url, headers=manager).json()["data"]["webhooks"]) == 2
