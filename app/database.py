@@ -125,6 +125,12 @@ def create_schema() -> None:
     if settings.database_url.startswith("sqlite"):
         with engine.begin() as connection:
             inspector = inspect(connection)
+            webhook_columns = {column["name"] for column in inspector.get_columns("contest_discord_webhooks")}
+            if "test_not_before" not in webhook_columns:
+                connection.execute(text("ALTER TABLE contest_discord_webhooks ADD COLUMN test_not_before DATETIME"))
+            if "alerts_enabled_at" not in webhook_columns:
+                connection.execute(text("ALTER TABLE contest_discord_webhooks ADD COLUMN alerts_enabled_at DATETIME"))
+                connection.execute(text("UPDATE contest_discord_webhooks SET alerts_enabled_at = CURRENT_TIMESTAMP"))
             warm_columns = {column["name"] for column in inspector.get_columns("bundle_warm_queue")}
             if "bundle_storage_key" not in warm_columns:
                 connection.execute(text("ALTER TABLE bundle_warm_queue ADD COLUMN bundle_storage_key VARCHAR(512)"))

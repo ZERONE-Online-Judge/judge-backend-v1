@@ -560,6 +560,7 @@ class ContestDiscordWebhookRow(Base):
     retry_not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     test_not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    alerts_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=True)
 
 
 class ContestDiscordDeliveryRow(Base):
@@ -571,6 +572,24 @@ class ContestDiscordDeliveryRow(Base):
     webhook_generation: Mapped[str] = mapped_column(String(36))
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    lease_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class ContestDiscordEventRow(Base):
+    __tablename__ = "contest_discord_events"
+    __table_args__ = (
+        Index("ix_contest_discord_events_due", "next_attempt_at", "due_at"),
+        Index("ix_contest_discord_events_expiry", "expires_at"),
+    )
+
+    webhook_id: Mapped[str] = mapped_column(ForeignKey("contest_discord_webhooks.webhook_id", ondelete="CASCADE"), primary_key=True)
+    webhook_generation: Mapped[str] = mapped_column(String(36), primary_key=True)
+    event_key: Mapped[str] = mapped_column(String(48), primary_key=True)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
     lease_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 

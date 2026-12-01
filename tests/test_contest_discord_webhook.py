@@ -5,7 +5,7 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from app.database import SessionLocal
-from app.orm_models import OperationalAuditLogRow
+from app.orm_models import ContestDiscordEventRow, OperationalAuditLogRow
 from app.services import discord_webhooks
 from app.services.store import store
 from test_board_policy import client, context, login, post, visibility_context  # noqa: F401
@@ -27,6 +27,36 @@ def operator(c, role):
 
 def add_webhook(url, auth, name, webhook_url):
     return client.post(url, headers=auth, json={"name": name, "webhook_url": webhook_url})
+
+
+def test_connection_confirmation_follows_webhook_changes(context):
+    url = endpoint(context)
+    owner = context["owner"]
+    response = add_webhook(url, owner, "운영진", WEBHOOK)
+    assert response.status_code == 200, response.text
+    webhook_id = response.json()["data"]["webhook_id"]
+    item_url = f"{url}/{webhook_id}"
+
+    def connection_events():
+        with SessionLocal() as db:
+            return db.execute(select(
+                ContestDiscordEventRow.event_key,
+                ContestDiscordEventRow.webhook_generation,
+            ).where(ContestDiscordEventRow.webhook_id == webhook_id)).all()
+
+    [(kind, generation)] = connection_events()
+    assert kind == "connection"
+    assert client.patch(item_url, headers=owner, json={"name": "현장"}).status_code == 200
+    assert client.patch(item_url, headers=owner, json={"name": "현장", "webhook_url": WEBHOOK}).status_code == 200
+    assert connection_events() == [(kind, generation)]
+
+    changed = client.patch(item_url, headers=owner, json={"name": "현장", "webhook_url": SECOND_WEBHOOK})
+    assert changed.status_code == 200, changed.text
+    [(new_kind, new_generation)] = connection_events()
+    assert new_kind == "connection" and new_generation != generation
+
+    assert client.delete(item_url, headers=owner).status_code == 200
+    assert connection_events() == []
 
 
 def test_only_board_managers_can_manage_webhook_and_audit_omits_secret(context):

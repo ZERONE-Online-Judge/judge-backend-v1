@@ -104,6 +104,8 @@ def _require_webhook(db: Session, contest_id: str, webhook_id: str) -> Webhook:
 
 
 def add_settings(contest_id: str, *, name: str, webhook_url: str) -> dict[str, str]:
+    from app.services.discord_schedule import enqueue_connection
+
     name = _webhook_name(name)
     path, fingerprint = _prepare_endpoint(webhook_url)
     with SessionLocal() as db:
@@ -116,12 +118,15 @@ def add_settings(contest_id: str, *, name: str, webhook_url: str) -> dict[str, s
                       endpoint_fingerprint=fingerprint)
         db.add(row)
         db.flush()
+        enqueue_connection(db, row)
         result = _public_settings(row)
         db.commit()
     return result
 
 
 def _rotate_endpoint(db: Session, row: Webhook, *, path: bytes, fingerprint: str) -> None:
+    from app.services.discord_schedule import enqueue_connection
+
     cipher = _cipher()
     try:
         if hmac.compare_digest(cipher.decrypt(row.encrypted_url.encode("ascii")), path):
@@ -137,6 +142,7 @@ def _rotate_endpoint(db: Session, row: Webhook, *, path: bytes, fingerprint: str
     row.generation = new_id()
     row.retry_not_before = None
     row.test_not_before = None
+    enqueue_connection(db, row)
 
 
 def update_settings(contest_id: str, webhook_id: str, *, name: str, webhook_url: str | None) -> dict[str, str]:
@@ -154,6 +160,9 @@ def update_settings(contest_id: str, webhook_id: str, *, name: str, webhook_url:
 
 
 def _delete_webhooks(db: Session, webhook_ids: list[str]) -> None:
+    from app.services.discord_schedule import delete_settings_events
+
+    delete_settings_events(db, webhook_ids)
     db.execute(delete(Delivery).where(Delivery.webhook_id.in_(webhook_ids)))
     db.execute(delete(Webhook).where(Webhook.webhook_id.in_(webhook_ids)))
 
@@ -208,7 +217,7 @@ def send_test_message(contest_id: str, webhook_id: str) -> None:
         db.commit()
 
     status, retry_after = _post(path, {
-        "content": "**ZOJ Discord 알림 테스트**\n이 채널에서 대회 게시판 질문 알림을 받을 수 있습니다.",
+        "content": "**ZOJ Discord 알림 테스트**\n이 채널에서 대회 일정과 게시판 질문 알림을 받을 수 있습니다.",
         "allowed_mentions": {"parse": []},
     })
     if 200 <= status < 300:
