@@ -11,6 +11,7 @@ from app.services.contest_visibility import participation_counts_visible
 from app.services.presentation_access import is_presentation_email
 from app.services.errors import AppError
 from app.services.authz import bearer_token, require_staff
+from app.services.participant_access import effective_problem_restriction
 from app.services.responses import ok
 from app.services.store import SessionConflictError, store
 
@@ -524,6 +525,7 @@ def general_participant_session(contest_id: str, request: Request):
             "team": team.model_dump(mode="json"),
             "member": member.model_dump(mode="json"),
             "division": division.model_dump(mode="json"),
+            "problem_restriction": effective_problem_restriction(team, member).value,
         },
     )
 
@@ -570,5 +572,6 @@ def participant_preview_session(contest_id: str, payload: ParticipantPreviewSess
     return ok(request, {
         "access_token": token, "team": participant["team"].model_dump(mode="json"),
         "member": participant["member"].model_dump(mode="json"), "division": participant["division"].model_dump(mode="json"),
+        "problem_restriction": "none",
         "is_preview": True, "workspace_path": f"/contests/{contest_id}/divisions/{payload.division_id}/workspace",
     })

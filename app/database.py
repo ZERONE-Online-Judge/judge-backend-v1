@@ -401,6 +401,7 @@ def create_schema() -> None:
             columns = {column["name"] for column in inspector.get_columns(table)}
             with engine.begin() as connection:
                 for name, declaration in (
+                    ("problem_restriction", "VARCHAR(24) NOT NULL DEFAULT 'none'"),
                     ("access_blocked", "BOOLEAN NOT NULL DEFAULT 0"),
                     ("access_block_reason", "TEXT"),
                     ("access_blocked_at", "DATETIME"),

@@ -11,6 +11,7 @@ from app.services.contest_credits import contest_credit_assignments, contest_sta
 from app.services.contest_visibility import contest_payload_for_view, participation_counts_visible, visible_private_contest_ids
 from app.services import core_judge_status, sso_client
 from app.services.errors import AppError, not_found
+from app.services.participant_access import effective_problem_restriction
 from app.services.mail_templates import absolute_url, format_korean_datetime, render_branded_email
 from app.services.request_sessions import request_database
 from app.services.responses import ok, page
@@ -20,15 +21,24 @@ router = APIRouter(tags=["public"])
 CONTEST_REMINDERS_PATH = "/public/contest-reminders"
 
 
+def _contest_participant(contest, request: Request, *, enforce_access: bool = True) -> dict | None:
+    token = bearer_token(request)
+    if not token:
+        return None
+    participant = (
+        store.get_participant_by_access_token(contest.contest_id, token, enforce_access=enforce_access)
+        or store.get_participant_by_general_access_token(contest.contest_id, token, enforce_access=enforce_access)
+    )
+    if participant and not (participant["team"].access_blocked or participant["member"].access_blocked):
+        return participant
+    return None
+
+
 def _contest_payload(contest, request: Request, *, enforce_access: bool = True) -> dict:
     payload = contest_payload_for_view(contest)
     if enforce_access or (contest.emergency_notice and payload["emergency_notice"] is None):
-        token = bearer_token(request)
-        participant = (
-            store.get_participant_by_access_token(contest.contest_id, token, enforce_access=enforce_access)
-            or store.get_participant_by_general_access_token(contest.contest_id, token, enforce_access=enforce_access)
-        ) if token else None
-        if participant and not (participant["team"].access_blocked or participant["member"].access_blocked):
+        participant = _contest_participant(contest, request, enforce_access=enforce_access)
+        if participant:
             return contest_payload_for_view(contest, participant)
     return payload
 
@@ -128,8 +138,10 @@ def _contest_detail_data(contest_id: str, request: Request):
     contest = store.get_public_contest(contest_id, allow_private=contest_id in allowed_ids)
     if not contest:
         raise not_found()
+    participant = _contest_participant(contest, request)
     return {
-        "contest": _contest_payload(contest, request),
+        "contest": contest_payload_for_view(contest, participant),
+        "problem_restriction": effective_problem_restriction(participant["team"], participant["member"]).value if participant else "none",
         "divisions": [division.model_dump(mode="json") for division in store.contest_divisions(contest_id)],
         **(store.contest_participation_counts(contest_id) if participation_counts_visible(contest) else {}),
     }, contest_credit_assignments(contest)

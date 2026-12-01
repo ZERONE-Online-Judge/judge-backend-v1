@@ -9,7 +9,7 @@ from starlette.concurrency import run_in_threadpool
 from app.problem_languages import ProblemStatements, StatementTranslation, validate_statement_fields
 from app.presentation_alerts import AlertMinutes, default_alert_minutes
 
-from app.models import ContestAffiliationName, ContestResourceAccess, ContestStatus, ContestVisibility, ProblemAsset, ScoreboardFreezeMode, ScoreboardReleaseMode, SubmissionStatus, TeamMemberRole, now_utc
+from app.models import ContestAffiliationName, ContestResourceAccess, ContestStatus, ContestVisibility, ProblemAsset, ProblemRestriction, ScoreboardFreezeMode, ScoreboardReleaseMode, SubmissionStatus, TeamMemberRole, now_utc
 from app.services import discord_webhooks, upload_limits
 from app.services.authz import has_contest_permission, is_contest_master, require_contest_staff, require_staff
 from app.services.access_logging import write_access_log
@@ -131,6 +131,10 @@ class ParticipantTeamUpdateRequest(BaseModel):
 class ParticipantAccessUpdateRequest(BaseModel):
     blocked: bool = Field(strict=True)
     reason: str | None = Field(default=None, max_length=1000)
+
+
+class ParticipantProblemRestrictionUpdateRequest(BaseModel):
+    problem_restriction: ProblemRestriction
 
 
 class ParticipantWithdrawalUpdateRequest(BaseModel):
@@ -1137,11 +1141,39 @@ async def update_team_withdrawal(contest_id: str, participant_team_id: str, payl
     return ok(request, {**team.model_dump(mode="json"), "division": division.model_dump(mode="json") if division else None})
 
 
+@router.patch("/operator/contests/{contest_id}/participants/{participant_team_id}/problem-restriction")
+async def update_team_problem_restriction(
+    contest_id: str, participant_team_id: str, payload: ParticipantProblemRestrictionUpdateRequest, request: Request,
+):
+    require_contest_staff(request, contest_id, "contest.participant.manage")
+    team = store.set_participant_problem_restriction(
+        contest_id, participant_team_id, problem_restriction=payload.problem_restriction,
+    )
+    if not team:
+        raise not_found()
+    division = store.get_division(contest_id, team.division_id)
+    return ok(request, {**team.model_dump(mode="json"), "division": division.model_dump(mode="json") if division else None})
+
+
 @router.patch("/operator/contests/{contest_id}/participants/{participant_team_id}/members/{team_member_id}/access")
 async def update_member_access(contest_id: str, participant_team_id: str, team_member_id: str, payload: ParticipantAccessUpdateRequest, request: Request):
     account = require_contest_staff(request, contest_id, "contest.participant.manage")
     member = store.set_participant_access(contest_id, participant_team_id,
         blocked=payload.blocked, reason=payload.reason, actor_email=str(account.email), team_member_id=team_member_id)
+    if not member:
+        raise not_found()
+    return ok(request, member.model_dump(mode="json"))
+
+
+@router.patch("/operator/contests/{contest_id}/participants/{participant_team_id}/members/{team_member_id}/problem-restriction")
+async def update_member_problem_restriction(
+    contest_id: str, participant_team_id: str, team_member_id: str,
+    payload: ParticipantProblemRestrictionUpdateRequest, request: Request,
+):
+    require_contest_staff(request, contest_id, "contest.participant.manage")
+    member = store.set_participant_problem_restriction(
+        contest_id, participant_team_id, problem_restriction=payload.problem_restriction, team_member_id=team_member_id,
+    )
     if not member:
         raise not_found()
     return ok(request, member.model_dump(mode="json"))

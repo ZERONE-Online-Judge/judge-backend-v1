@@ -33,23 +33,33 @@ class ObjectStorage:
             raise ValueError("Invalid storage key")
 
     @staticmethod
-    def _signature(method: str, storage_key: str, expires: int) -> str:
-        message = f"storage\n{method}\n{storage_key}\n{expires}".encode()
-        return hmac.new(settings.auth_token_secret.encode(), message, hashlib.sha256).hexdigest()
+    def _signature(method: str, storage_key: str, expires: int, participant_member_id: str | None = None) -> str:
+        message = f"storage\n{method}\n{storage_key}\n{expires}"
+        if participant_member_id is not None:
+            message = f"participant\n{participant_member_id}\n{message}"
+        return hmac.new(settings.auth_token_secret.encode(), message.encode(), hashlib.sha256).hexdigest()
 
-    def valid_signature(self, method: str, storage_key: str, expires: int, signature: str) -> bool:
-        return expires >= int(time.time()) and hmac.compare_digest(self._signature(method, storage_key, expires), signature)
+    def valid_signature(
+        self, method: str, storage_key: str, expires: int, signature: str, *,
+        participant_member_id: str | None = None,
+    ) -> bool:
+        return expires >= int(time.time()) and hmac.compare_digest(
+            self._signature(method, storage_key, expires, participant_member_id), signature,
+        )
 
-    def _signed_browser_url(self, method: str, storage_key: str) -> str:
+    def _signed_browser_url(self, method: str, storage_key: str, participant_member_id: str | None = None) -> str:
         self.validate_key(storage_key)
         expires = int(time.time()) + settings.object_storage_presign_ttl_seconds
-        return f"{self._browser_proxy_url(storage_key)}?expires={expires}&signature={self._signature(method, storage_key, expires)}"
+        url = f"{self._browser_proxy_url(storage_key)}?expires={expires}&signature={self._signature(method, storage_key, expires, participant_member_id)}"
+        if participant_member_id is not None:
+            url += f"&participant_member_id={quote(participant_member_id, safe='')}"
+        return url
 
     def presigned_put_url(self, storage_key: str) -> str:
         return self._signed_browser_url("PUT", storage_key)
 
-    def presigned_get_url(self, storage_key: str) -> str:
-        return self._signed_browser_url("GET", storage_key)
+    def presigned_get_url(self, storage_key: str, *, participant_member_id: str | None = None) -> str:
+        return self._signed_browser_url("GET", storage_key, participant_member_id)
 
     def internal_presigned_get_url(self, storage_key: str) -> str:
         self.validate_key(storage_key)

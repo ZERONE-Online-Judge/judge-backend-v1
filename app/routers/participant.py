@@ -17,7 +17,7 @@ from app.services.client_environment import request_environment
 from app.services.authz import bearer_token, has_contest_permission, require_participant
 from app.services.contest_visibility import contest_has_ended, contest_payload_for_view
 from app.services.errors import AppError, authentication_required, invalid_state, not_found, permission_denied
-from app.services.participant_access import require_participant_access
+from app.services.participant_access import effective_problem_restriction, require_participant_access, require_problem_access
 from app.services.mail_templates import absolute_url, render_branded_email
 from app.services.responses import ok, page
 from app.services.participant_preview import (
@@ -175,7 +175,10 @@ def _allow_visible_resource(access: ContestResourceAccess, participant: dict | N
     return participant is not None
 
 
-def _allow_problem_view(request: Request, contest_id: str, division_id: str | None = None) -> tuple[dict | None, object, str | None]:
+def _allow_problem_view(
+    request: Request, contest_id: str, division_id: str | None = None, *,
+    submitting: bool = False, checking_history: bool = False,
+) -> tuple[dict | None, object, str | None]:
     participant, actor_account_id = _optional_contest_viewer(request, contest_id)
     contest = store.get_contest(contest_id) if participant and participant.get("is_preview") else store.get_public_contest(contest_id, allow_private=bool(participant))
     if not contest:
@@ -184,6 +187,8 @@ def _allow_problem_view(request: Request, contest_id: str, division_id: str | No
         if division_id and participant["division"].division_id != division_id:
             raise not_found("Division is not available for this participant.")
         return participant, contest, actor_account_id
+    if participant and not checking_history:
+        require_problem_access(participant["team"], participant["member"], submitting=submitting)
     if _is_ended(contest):
         if _allow_after_end_resource(contest, contest.problem_access_after_end, participant):
             return participant, contest, actor_account_id
@@ -399,6 +404,7 @@ def verify_otp(contest_id: str, payload: OtpVerifyRequest, request: Request):
             "team": team.model_dump(mode="json"),
             "member": member.model_dump(mode="json"),
             "division": division.model_dump(mode="json"),
+            "problem_restriction": effective_problem_restriction(team, member).value,
             "workspace_path": f"/contests/{contest_id}/divisions/{team.division_id}/workspace",
         },
     )
@@ -409,7 +415,7 @@ def verify_otp(contest_id: str, payload: OtpVerifyRequest, request: Request):
 def participant_me(contest_id: str, request: Request):
     session = require_participant(request, contest_id)
     if session.get("is_preview"):
-        return ok(request, {"team": session["team"].model_dump(mode="json"), "member": session["member"].model_dump(mode="json"), "division": session["division"].model_dump(mode="json"), "is_preview": True})
+        return ok(request, {"team": session["team"].model_dump(mode="json"), "member": session["member"].model_dump(mode="json"), "division": session["division"].model_dump(mode="json"), "problem_restriction": "none", "is_preview": True})
     write_access_log(
         request,
         event_type="participant_session_check",
@@ -429,6 +435,7 @@ def participant_me(contest_id: str, request: Request):
             "team": session["team"].model_dump(mode="json"),
             "member": session["member"].model_dump(mode="json"),
             "division": session["division"].model_dump(mode="json"),
+            "problem_restriction": effective_problem_restriction(session["team"], session["member"]).value,
         },
     )
 
@@ -546,15 +553,16 @@ def problem_assets(contest_id: str, problem_id: str, request: Request):
         ]
     except ValueError:
         raise not_found()
+    member_id = participant["member"].team_member_id if participant and not participant.get("is_preview") else None
     return page(
         request,
-        [{**asset.model_dump(mode="json"), "download_url": object_storage.presigned_get_url(asset.storage_key)} for asset in assets],
+        [{**asset.model_dump(mode="json"), "download_url": object_storage.presigned_get_url(asset.storage_key, participant_member_id=member_id)} for asset in assets],
     )
 
 
 @router.post("/contests/{contest_id}/problems/{problem_id}/submissions")
 def create_submission(contest_id: str, problem_id: str, payload: SubmissionCreateRequest, request: Request):
-    participant = require_participant(request, contest_id)
+    participant = require_participant(request, contest_id, submitting=True)
     contest = store.get_contest(contest_id)
     if not contest:
         raise not_found()
@@ -587,7 +595,7 @@ def create_mock_submission(contest_id: str, problem_id: str, payload: Submission
     problem = store.get_problem(problem_id)
     if not problem or problem.contest_id != contest_id:
         raise not_found()
-    participant, contest, actor_account_id = _allow_problem_view(request, contest_id, problem.division_id)
+    participant, contest, actor_account_id = _allow_problem_view(request, contest_id, problem.division_id, submitting=True)
     if participant and participant.get("is_preview"):
         raise permission_denied("미리보기에서는 참가자 제출 기능을 사용해 주세요.")
     if not _is_ended(contest) or not contest.mock_judging_enabled:
@@ -604,6 +612,7 @@ def create_mock_submission(contest_id: str, problem_id: str, payload: Submission
         submission = store.create_mock_submission(
             contest_id, problem_id, payload.language, payload.source_code,
             actor_account_id=actor_account_id,
+            participant_member_email=str(participant["member"].email) if participant else None,
         )
     except ValueError:
         raise not_found()
@@ -628,7 +637,7 @@ async def wait_mock_submission_status(
         problem = store.get_problem(submission.problem_id)
         if not problem:
             raise not_found()
-        participant, contest, _ = _allow_problem_view(request, contest_id, problem.division_id)
+        participant, contest, _ = _allow_problem_view(request, contest_id, problem.division_id, checking_history=True)
         if participant and participant.get("is_preview"):
             raise permission_denied("미리보기에서는 참가자 제출 기능을 사용해 주세요.")
         if not _is_ended(contest) or not contest.mock_judging_enabled:

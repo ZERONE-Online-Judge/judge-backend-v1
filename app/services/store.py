@@ -11,13 +11,13 @@ from fastapi.encoders import jsonable_encoder
 
 from sqlalchemy import LargeBinary, and_, cast, case as sql_case, delete, func, inspect, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, defer, joinedload, load_only, object_session, selectinload
+from sqlalchemy.orm import Session, defer, joinedload, lazyload, load_only, object_session, selectinload
 
 from app.database import SessionLocal, create_schema
 from app.services.request_sessions import after_commit, borrowed_session, current_session
 from app.services.contest_visibility import contest_is_public, contest_hidden_by_status, normalize_private_resources, require_unchanged_ended_schedule
-from app.services.errors import AppError, TestcaseResultsInvalid, permission_denied
-from app.services.participant_access import require_participant_access
+from app.services.errors import AppError, TestcaseResultsInvalid, not_found, permission_denied
+from app.services.participant_access import effective_problem_restriction, require_participant_access, require_problem_access
 from app.services.judging_inputs import (
     MAX_INLINE_JUDGE_BUNDLE_BYTES, QUEUED_TESTCASES_NOT_READY, TEST_BASED_KINDS,
     individual_judge_files_marker, require_active_testcases,
@@ -56,6 +56,7 @@ from app.models import (
     MailQueueItem,
     OperationalAuditLog,
     ParticipantTeam,
+    ProblemRestriction,
     Problem,
     ProblemAsset,
     ServiceNotice,
@@ -287,6 +288,7 @@ def _team(row: ParticipantTeamRow) -> ParticipantTeam:
         division_id=row.division_id,
         team_name=row.team_name,
         status=row.status,
+        problem_restriction=row.problem_restriction,
         access_blocked=bool(row.access_blocked),
         access_block_reason=row.access_block_reason,
         access_blocked_at=_aware(row.access_blocked_at),
@@ -301,6 +303,7 @@ def _team(row: ParticipantTeamRow) -> ParticipantTeam:
                 role=_member_role(member.role),
                 name=member.name,
                 email=member.email,
+                problem_restriction=member.problem_restriction,
                 access_blocked=bool(member.access_blocked),
                 access_block_reason=member.access_block_reason,
                 access_blocked_at=_aware(member.access_blocked_at),
@@ -2174,6 +2177,7 @@ class DbStore:
                     "team": team_model.model_dump(mode="json"),
                     "member": member_model.model_dump(mode="json"),
                     "division": _division(division).model_dump(mode="json"),
+                    "problem_restriction": effective_problem_restriction(team, member).value,
                 }
             )
 
@@ -3849,6 +3853,42 @@ class DbStore:
             model = _team(team)
             return next(member for member in model.members if member.team_member_id == team_member_id) if team_member_id is not None else model
 
+    def set_participant_problem_restriction(
+        self, contest_id: str, participant_team_id: str, *,
+        problem_restriction: ProblemRestriction, team_member_id: str | None = None,
+    ) -> ParticipantTeam | TeamMember | None:
+        with self._session() as db:
+            team = db.scalar(select(ParticipantTeamRow).options(selectinload(ParticipantTeamRow.members)).where(
+                ParticipantTeamRow.contest_id == contest_id,
+                ParticipantTeamRow.participant_team_id == participant_team_id,
+            ).with_for_update().execution_options(populate_existing=True))
+            if not team:
+                return None
+            target = team
+            if team_member_id is not None:
+                target = next((member for member in team.members if member.team_member_id == team_member_id), None)
+                if target is None:
+                    return None
+            target.problem_restriction = problem_restriction.value
+            db.commit()
+            db.refresh(team)
+            model = _team(team)
+            return next(member for member in model.members if member.team_member_id == team_member_id) if team_member_id is not None else model
+
+    def require_participant_problem_asset_access(self, contest_id: str, team_member_id: str) -> None:
+        with self._session() as db:
+            result = db.execute(select(ParticipantTeamRow, TeamMemberRow)
+                .join(TeamMemberRow, TeamMemberRow.participant_team_id == ParticipantTeamRow.participant_team_id)
+                .join(ContestRow, ContestRow.contest_id == ParticipantTeamRow.contest_id)
+                .options(lazyload(ParticipantTeamRow.members))
+                .where(ParticipantTeamRow.contest_id == contest_id, TeamMemberRow.contest_id == contest_id,
+                    TeamMemberRow.team_member_id == team_member_id)).one_or_none()
+            if not result:
+                raise not_found()
+            team, member = result
+            require_participant_access(team, member)
+            require_problem_access(team, member)
+
     def set_participant_withdrawal(
         self, contest_id: str, participant_team_id: str, *, withdrawn: bool,
         reason: str | None, actor_email: str,
@@ -3971,6 +4011,7 @@ class DbStore:
                 role=TeamMemberRole(row.role),
                 name=row.name,
                 email=row.email,
+                problem_restriction=row.problem_restriction,
                 active_sessions=row.active_sessions,
                 last_login_at=_aware(row.last_login_at),
             )
@@ -4013,6 +4054,7 @@ class DbStore:
                 role=TeamMemberRole(row.role),
                 name=row.name,
                 email=row.email,
+                problem_restriction=row.problem_restriction,
                 active_sessions=row.active_sessions,
                 last_login_at=_aware(row.last_login_at),
             )
@@ -4591,6 +4633,32 @@ class DbStore:
                 )
             return result
 
+    def _participant_submission_rows(
+        self, db: Session, contest_id: str, team_member_email: str,
+    ) -> tuple[ParticipantTeamRow, TeamMemberRow]:
+        identifiers = db.execute(select(TeamMemberRow.team_member_id, TeamMemberRow.participant_team_id).where(
+            TeamMemberRow.contest_id == contest_id,
+            TeamMemberRow.email == team_member_email,
+        )).one_or_none()
+        if not identifiers:
+            raise ValueError("team member not registered")
+        member_id, team_id = identifiers
+        # Restriction updates also lock the team. Read the member's policy
+        # after taking that lock so a submission cannot use an older policy.
+        team = db.scalar(select(ParticipantTeamRow).where(
+            ParticipantTeamRow.participant_team_id == team_id,
+        ).with_for_update().execution_options(populate_existing=True))
+        member = db.scalar(select(TeamMemberRow).where(
+            TeamMemberRow.team_member_id == member_id,
+            TeamMemberRow.participant_team_id == team_id,
+            TeamMemberRow.email == team_member_email,
+        ).execution_options(populate_existing=True))
+        if not team or not member:
+            raise ValueError("team member not registered")
+        require_participant_access(team, member)
+        require_problem_access(team, member, submitting=True)
+        return team, member
+
     def create_submission(
         self, contest_id: str, problem_id: str, team_member_email: str, language: str, source_code: str,
         *, actor_account_id: str | None = None,
@@ -4599,15 +4667,9 @@ class DbStore:
         with self._session() as db:
             contest, problem = _submission_context(db, contest_id, problem_id)
             require_allowed(problem, language, contest.allowed_languages)
-            member = db.scalar(select(TeamMemberRow).where(TeamMemberRow.contest_id == contest_id, TeamMemberRow.email == team_member_email))
-            if not member:
-                raise ValueError("team member not registered")
-            team = db.scalar(select(ParticipantTeamRow).where(
-                ParticipantTeamRow.participant_team_id == member.participant_team_id
-            ).with_for_update().execution_options(populate_existing=True))
-            if not team or team.division_id != problem.division_id:
+            team, member = self._participant_submission_rows(db, contest_id, team_member_email)
+            if team.division_id != problem.division_id:
                 raise ValueError("division mismatch")
-            require_participant_access(team, member)
             require_active_testcases(db, problem_id)
             submission = SubmissionRow(
                 scoring_mode=contest.scoring_mode or "icpc",
@@ -4747,11 +4809,13 @@ class DbStore:
 
     def create_mock_submission(
         self, contest_id: str, problem_id: str, language: str, source_code: str,
-        *, actor_account_id: str | None = None,
+        *, actor_account_id: str | None = None, participant_member_email: str | None = None,
     ) -> Submission:
         source_code = _normalize_source_code(source_code)
         with self._session() as db:
             contest, problem = _submission_context(db, contest_id, problem_id)
+            if participant_member_email is not None:
+                self._participant_submission_rows(db, contest_id, participant_member_email)
             require_active_testcases(db, problem_id)
             require_allowed(problem, language, contest.allowed_languages)
             submission = SubmissionRow(

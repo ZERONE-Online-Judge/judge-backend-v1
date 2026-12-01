@@ -195,6 +195,8 @@ def _audit_action(method: str, path: str) -> str:
         return "Editor 검증 패키지 준비"
     if method.upper() == "PATCH" and re.fullmatch(r"/api/operator/contests/[^/]+/participants/[^/]+(?:/members/[^/]+)?/access", path):
         return "참가자 대회 접근 설정"
+    if method.upper() == "PATCH" and re.fullmatch(r"/api/operator/contests/[^/]+/participants/[^/]+(?:/members/[^/]+)?/problem-restriction", path):
+        return "참가자 문제 제한 설정"
     if method.upper() == "PATCH" and re.fullmatch(r"/api/operator/contests/[^/]+/participants/[^/]+/withdrawal", path):
         return "참가팀 기권 설정"
     normalized_path = ID_SEGMENT_PATTERN.sub("/{id}", path)
@@ -286,8 +288,8 @@ def _audit_existing_values(path: str, body=None, *, after=False) -> dict[str, An
         (r"/operator/contests/([^/]+)/settings", orm_models.ContestRow),
         (r"/operator/contests/[^/]+/divisions/([^/]+)", orm_models.ContestDivisionRow),
         (r"/operator/contests/[^/]+/notices/([^/]+)", orm_models.ContestNoticeRow),
-        (r"/operator/contests/[^/]+/participants/([^/]+)(?:/access|/withdrawal)?", orm_models.ParticipantTeamRow),
-        (r"/operator/contests/[^/]+/participants/[^/]+/members/([^/]+)(?:/access)?", orm_models.TeamMemberRow),
+        (r"/operator/contests/[^/]+/participants/([^/]+)(?:/(?:access|withdrawal|problem-restriction))?", orm_models.ParticipantTeamRow),
+        (r"/operator/contests/[^/]+/participants/[^/]+/members/([^/]+)(?:/(?:access|problem-restriction))?", orm_models.TeamMemberRow),
         (r"/operator/contests/[^/]+/problems/([^/]+)", orm_models.ProblemRow),
         (r"/operator/contests/[^/]+/problems/[^/]+/assets/([^/]+)", orm_models.ProblemAssetRow),
         (r"/operator/contests/[^/]+/problems/[^/]+/testcase-sets/([^/]+)", orm_models.TestcaseSetRow),

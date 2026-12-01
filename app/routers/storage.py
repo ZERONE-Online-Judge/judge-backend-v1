@@ -13,21 +13,31 @@ from app.services.authz import require_contest_staff
 from app.services.errors import AppError, not_found, permission_denied
 from app.services.responses import ok
 from app.services.storage import object_storage
+from app.services.store import store
 
 router = APIRouter(tags=["storage"])
 UPLOAD_SHA256_HEADER = "X-Content-SHA256"
 
 
-def _authorize_object(request: Request, storage_key: str, expires: int, signature: str) -> None:
+def _authorize_object(
+    request: Request, storage_key: str, expires: int, signature: str, *,
+    participant_member_id: str | None = None,
+) -> None:
     try:
         object_storage.validate_key(storage_key)
     except ValueError:
         raise AppError(422, "invalid_storage_key", "Invalid storage key.")
-    if signature and object_storage.valid_signature(request.method, storage_key, expires, signature):
+    parts = storage_key.split("/")
+    if signature and object_storage.valid_signature(
+        request.method, storage_key, expires, signature, participant_member_id=participant_member_id,
+    ):
+        if participant_member_id is not None:
+            if request.method != "GET" or len(parts) < 3 or parts[0] != "contests":
+                raise permission_denied("A valid storage URL is required.")
+            store.require_participant_problem_asset_access(parts[1], participant_member_id)
         return
     # Editors can inspect testcase/source text with their current token. Images use
     # short-lived signed URLs because browser image requests carry no bearer token.
-    parts = storage_key.split("/")
     if request.method == "GET" and len(parts) >= 3 and parts[0] == "contests":
         require_contest_staff(request, parts[1], "contest.problem.resource.view")
         return
@@ -60,12 +70,17 @@ def _byte_range(header: str | None, size: int) -> tuple[int, int] | None:
 
 
 @router.get("/storage/objects/{storage_key:path}")
-def get_storage_object(storage_key: str, request: Request, expires: int = 0, signature: str = "", download: bool = False):
-    _authorize_object(request, storage_key, expires, signature)
+def get_storage_object(
+    storage_key: str, request: Request, expires: int = 0, signature: str = "",
+    download: bool = False, participant_member_id: str | None = None,
+):
+    _authorize_object(request, storage_key, expires, signature, participant_member_id=participant_member_id)
     size = object_storage.size_bytes(storage_key)
     if size is None:
         raise not_found()
     headers = {"Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff"}
+    if participant_member_id is not None:
+        headers["Cache-Control"] = "private, no-store"
     try:
         selected = _byte_range(request.headers.get("range"), size)
     except ValueError:

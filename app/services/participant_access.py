@@ -1,7 +1,29 @@
 """Contest-only restrictions; account sessions and stored results remain intact."""
 from datetime import timezone
 
+from app.models import ProblemRestriction
 from app.services.errors import AppError
+
+
+def effective_problem_restriction(team, member) -> ProblemRestriction:
+    restrictions = (team.problem_restriction, member.problem_restriction)
+    if ProblemRestriction.VIEW_AND_SUBMIT in restrictions:
+        return ProblemRestriction.VIEW_AND_SUBMIT
+    if ProblemRestriction.SUBMIT_ONLY in restrictions:
+        return ProblemRestriction.SUBMIT_ONLY
+    return ProblemRestriction.NONE
+
+
+def require_problem_access(team, member, *, submitting: bool = False) -> None:
+    restriction = effective_problem_restriction(team, member)
+    if submitting and restriction != ProblemRestriction.NONE:
+        raise AppError(403, "participant_submission_restricted",
+                       "대회 운영진이 문제 제출을 제한했습니다.",
+                       {"problem_restriction": restriction.value})
+    if restriction == ProblemRestriction.VIEW_AND_SUBMIT:
+        raise AppError(403, "participant_problem_view_restricted",
+                       "대회 운영진이 문제 열람과 제출을 제한했습니다.",
+                       {"problem_restriction": restriction.value})
 
 
 def require_participant_access(team, member) -> None:

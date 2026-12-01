@@ -94,6 +94,12 @@ class TeamMemberRole(StrEnum):
     MEMBER = "member"
 
 
+class ProblemRestriction(StrEnum):
+    NONE = "none"
+    SUBMIT_ONLY = "submit_only"
+    VIEW_AND_SUBMIT = "view_and_submit"
+
+
 class StaffAccount(BaseModel):
     staff_account_id: str = Field(default_factory=new_id)
     email: EmailStr
@@ -115,6 +121,7 @@ class TeamMember(BaseModel):
     role: TeamMemberRole
     name: str
     email: EmailStr
+    problem_restriction: ProblemRestriction = ProblemRestriction.NONE
     access_blocked: bool = False
     access_block_reason: str | None = None
     access_blocked_at: datetime | None = None
@@ -130,6 +137,7 @@ class ParticipantTeam(BaseModel):
     division_id: str
     team_name: str
     status: str = "invited"
+    problem_restriction: ProblemRestriction = ProblemRestriction.NONE
     access_blocked: bool = False
     access_block_reason: str | None = None
     access_blocked_at: datetime | None = None

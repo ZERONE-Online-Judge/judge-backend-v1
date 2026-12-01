@@ -4,6 +4,7 @@ from fastapi import Request
 
 from app.models import ContestStatus, StaffAccount
 from app.services.errors import authentication_required, not_found, permission_denied, scope_denied
+from app.services.participant_access import require_problem_access
 from app.services.store import store
 from app.settings import settings
 
@@ -81,13 +82,17 @@ def require_contest_staff(request: Request, contest_id: str, *permissions: str, 
     return account
 
 
-def require_participant(request: Request, contest_id: str) -> dict:
+def require_participant(request: Request, contest_id: str, *, submitting: bool = False) -> dict:
     token = bearer_token(request)
     session = store.get_participant_by_access_token(contest_id, token) if token else None
     if not session and token:
         # Enforce contest restrictions before the token-kind error; callers
         # cannot turn a blocked participant into a public/general fallback.
-        store.get_participant_by_general_access_token(contest_id, token)
+        general_participant = store.get_participant_by_general_access_token(contest_id, token)
+        if submitting and general_participant:
+            require_problem_access(general_participant["team"], general_participant["member"], submitting=True)
     if not session:
         raise authentication_required("Participant access token is required.")
+    if submitting:
+        require_problem_access(session["team"], session["member"], submitting=True)
     return session
