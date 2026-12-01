@@ -7,8 +7,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
-from app.database import SessionLocal
+from app.database import Base
 from app.main import app
 from app.models import ContestStatus
 from app.orm_models import ContestDivisionRow, ContestRow, ParticipantTeamRow, StaffAccountRow, TeamMemberRow
@@ -22,6 +24,18 @@ PATH = "/api/public/contest-reminders"
 NOW = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
 SECRET = "contest-reminder-test-key-abcdefghijklmnopqrstuvwxyz"
 COOKIE = "opaque-reminder-test-session"
+
+
+@pytest.fixture
+def reminder_sessions(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'reminders.sqlite3'}", connect_args={"check_same_thread": False})
+    try:
+        Base.metadata.create_all(engine)
+        sessions = sessionmaker(bind=engine)
+        monkeypatch.setattr(public.store, "_session", sessions)
+        yield sessions
+    finally:
+        engine.dispose()
 
 
 @pytest.fixture
@@ -88,10 +102,10 @@ def register_contest(db, label, minutes, email, *, status=ContestStatus.OPEN, en
     return {"contest_id": contest.contest_id, "title": label, "start_at": start.isoformat(), "end_at": end.isoformat()}
 
 
-def test_only_open_or_live_contests_for_eligible_members_are_returned(reminder_app):
+def test_only_open_or_live_contests_for_eligible_members_are_returned(reminder_app, reminder_sessions):
     client, identity, calls, _ = reminder_app
     email = identity["email"]
-    with SessionLocal.begin() as db:
+    with reminder_sessions.begin() as db:
         upcoming = register_contest(db, "Exactly one hour", 60, email.upper())
         live = register_contest(db, "In progress", -20, email, status=ContestStatus.RUNNING)
         started = register_contest(db, "Just started", 0, email, status=ContestStatus.SCHEDULED)
@@ -109,7 +123,7 @@ def test_only_open_or_live_contests_for_eligible_members_are_returned(reminder_a
         register_contest(db, "Public unrelated", 25, f"another-{email}", visibility="public")
         operated = register_contest(db, "Staff only", 10, email, join=False)
         db.add(StaffAccountRow(email=email, display_name="운영진",
-                               contest_scopes=json.dumps({operated["contest_id"]: ["master"]})))
+                               contest_scopes=json.dumps({operated["contest_id"]: ["contest.*"]})))
 
     response = read_reminders(client, "https://editor.zoj.kr")
     assert response.status_code == 200
