@@ -418,6 +418,44 @@ def test_matching_editor_archive_size_boundary(context, tmp_path):
         assert error.value.status_code == 413
 
 
+@pytest.mark.parametrize('extra', [0, 1])
+def test_matching_editor_individual_archive_file_boundary(context, tmp_path, extra):
+    content = export(context)
+    limit = 128 * 1024**2
+    assert archive_service.MAX_FILE == limit
+    with zipfile.ZipFile(io.BytesIO(content)) as original:
+        manifest = json.loads(original.read('manifest.json'))
+        resource = next(asset for asset in manifest['assets'] if asset['category'] == 'package-files/package-resource')
+        name = resource['file']
+        path = tmp_path / 'file-boundary.zoj.zip'
+        digest = hashlib.sha256()
+        with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as target:
+            # Stream a highly compressible fixture so the exact boundary is
+            # exercised without allocating a 128MiB Python object.
+            with target.open(name, 'w') as stream:
+                chunk = b'\0' * 1024**2
+                for _ in range(128):
+                    stream.write(chunk)
+                    digest.update(chunk)
+                if extra:
+                    stream.write(b'\0')
+                    digest.update(b'\0')
+            for entry in original.infolist():
+                if entry.filename not in {name, 'manifest.json'}:
+                    target.writestr(entry.filename, original.read(entry))
+            declared = next(file for file in manifest['files'] if file['path'] == name)
+            declared.update(size=limit + extra, sha256=digest.hexdigest())
+            target.writestr('manifest.json', json.dumps(manifest, ensure_ascii=False))
+    with path.open('rb') as source:
+        if not extra:
+            assert archive_service.inspect_archive(source)['testcase_count'] == 2
+        else:
+            with pytest.raises(archive_service.AppError) as error:
+                archive_service.inspect_archive(source)
+            assert error.value.code == 'problem_archive_invalid'
+            assert '128MiB' in error.value.message
+
+
 def test_failed_import_is_audited_once_without_archived_content(context):
     c=context;response=upload(c,b'not a zip','import');assert response.status_code==422
     logs=client.get(c['prefix']+'/audit-logs',headers=c['owner']).json()['data']

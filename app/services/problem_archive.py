@@ -29,10 +29,11 @@ from app.models import Problem, VERIFICATION_EXPECTED_STATUSES, now_utc
 from app.orm_models import BundleWarmQueueItemRow, ContestDivisionRow, ContestRow, ProblemAssetRow, ProblemRow, TestcaseRow, TestcaseSetRow
 from app.services.errors import AppError, not_found
 from app.services.storage import object_storage
+from app.services.upload_limits import PROBLEM_FILE_MAX_BYTES
 
 MAX_UPLOAD = 2 * 1024**3
 MAX_UNPACKED = 2 * 1024 * 1024 * 1024
-MAX_FILE = 256 * 1024 * 1024
+MAX_FILE = PROBLEM_FILE_MAX_BYTES
 MAX_MANIFEST = 8 * 1024 * 1024
 MAX_ENTRIES = 20_000
 CHUNK = 1024 * 1024
@@ -268,8 +269,9 @@ def read_archive(source):
                 raise invalid('중복 파일·디렉터리·특수 파일은 허용하지 않습니다.')
             if info.flag_bits & 1 or info.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}:
                 raise invalid('암호화 또는 지원하지 않는 방식의 ZIP입니다.')
-            if info.file_size > (MAX_MANIFEST if info.filename == 'manifest.json' else MAX_FILE):
-                raise invalid('개별 파일 크기 한도를 초과했습니다.')
+            file_limit = MAX_MANIFEST if info.filename == 'manifest.json' else MAX_FILE
+            if info.file_size > file_limit:
+                raise invalid(f'개별 파일은 {file_limit / 1024**2:g}MiB 이하여야 합니다.')
             total += info.file_size
             if total > MAX_UNPACKED:
                 raise invalid('압축 해제 후 전체 크기는 2 GiB 이하만 지원합니다.')
