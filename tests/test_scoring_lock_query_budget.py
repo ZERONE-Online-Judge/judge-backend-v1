@@ -138,3 +138,38 @@ def test_lock_projection_is_fresh_after_write_and_rollback_in_same_session(datab
     with pytest.raises(AppError) as error:
         store.update_contest_settings("contest-0", scoring_mode="ioi")
     assert error.value.code == "scoring_mode_locked"
+
+
+@pytest.mark.parametrize("status", [
+    "waiting", "preparing", "judging", "accepted", "wrong_answer", "compile_error", "system_error",
+])
+@pytest.mark.parametrize("submission_kind", ["participant", "mock", "operator"])
+def test_single_contest_lock_tracks_any_own_submission_without_locking_other_contests(database, status, submission_kind):
+    add_contest(database, 0)
+    add_contest(database, 1)
+    assert not store.get_contest("contest-0").scoring_mode_locked
+    assert not store.get_contest("contest-1").scoring_mode_locked
+    with database() as db:
+        submission = SubmissionRow(contest_id="contest-1", division_id="division-1", problem_id="problem-1",
+            language="cpp17", source_code="int main(){}", status=status, submission_kind=submission_kind)
+        db.add(submission)
+        db.commit()
+        submission_id = submission.submission_id
+    assert not store.get_contest("contest-0").scoring_mode_locked
+    found = store.get_contest("contest-1")
+    assert found.scoring_mode_locked and not found.scoreboard_release_locked
+    with database() as db:
+        db.delete(db.get(SubmissionRow, submission_id))
+        db.commit()
+    assert not store.get_contest("contest-1").scoring_mode_locked
+
+
+@pytest.mark.parametrize("mode,locked", [("not_started", False), ("partial", True), ("all", True)])
+def test_single_contest_lock_keeps_release_only_semantics(database, mode, locked):
+    add_contest(database, 0)
+    with database() as db:
+        db.add(ScoreboardReleaseRow(contest_id="contest-0", division_id="division-0", mode=mode))
+        db.commit()
+    found = store.get_contest("contest-0")
+    assert found.scoring_mode_locked is locked
+    assert found.scoreboard_release_locked is locked

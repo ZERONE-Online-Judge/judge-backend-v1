@@ -806,7 +806,11 @@ class DbStore:
             found = db.execute(select(ContestRow, select(ScoreboardReleaseRow.division_id).where(
                 ScoreboardReleaseRow.contest_id == contest_id,
                 ScoreboardReleaseRow.mode != "not_started").exists(),
-                select(SubmissionRow.submission_id).where(SubmissionRow.contest_id == contest_id).exists())
+                # An ordered probe can use the contest/time index instead of
+                # scanning unrelated histories to satisfy an early-exit EXISTS.
+                select(SubmissionRow.submission_id).where(SubmissionRow.contest_id == contest_id)
+                .order_by(SubmissionRow.submitted_at.desc(), SubmissionRow.submission_id.desc())
+                .limit(1).scalar_subquery().is_not(None))
                 .where(ContestRow.contest_id == contest_id)).first()
             if not found:
                 return None
