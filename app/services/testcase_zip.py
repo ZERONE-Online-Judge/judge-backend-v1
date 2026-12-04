@@ -3,13 +3,13 @@ from contextlib import contextmanager
 import hashlib
 from pathlib import PurePosixPath
 import re
-import struct
 import tempfile
 from uuid import uuid4
 import zipfile
 import zlib
 
 from app.services import upload_limits
+from app.zip_safety import preflight_zip
 from app.services.errors import AppError
 from app.services.storage import object_storage
 from app.services.testcase_verifier import UploadedTestcase
@@ -21,22 +21,8 @@ def _check_archive_directory(source) -> None:
     if size > upload_limits.TESTCASE_ZIP_MAX_BYTES:
         limit = upload_limits.TESTCASE_ZIP_MAX_BYTES / upload_limits.MIB
         raise AppError(413, "archive_too_large", f"테스트케이스 ZIP은 {limit:g} MiB 이하여야 합니다.")
-    # Bound the directory before ZipFile allocates an object for each entry.
-    source.seek(max(0, size - 65_557))
-    tail = source.read()
-    offset = tail.rfind(b"PK\x05\x06")
-    if offset < 0 or len(tail) - offset < 22:
-        raise zipfile.BadZipFile("Missing central directory")
-    _, disk, directory_disk, disk_entries, count, size, _, comment = struct.unpack_from(
-        "<4s4H2LH", tail, offset,
-    )
-    if (
-        disk or directory_disk or disk_entries != count
-        or count > upload_limits.TESTCASE_ZIP_MAX_ENTRIES
-        or size > upload_limits.TESTCASE_ZIP_MAX_ENTRIES * 1024
-        or len(tail) - offset != 22 + comment
-    ):
-        raise zipfile.BadZipFile("Invalid or oversized central directory")
+    preflight_zip(source, max_entries=upload_limits.TESTCASE_ZIP_MAX_ENTRIES,
+                  max_directory_bytes=upload_limits.TESTCASE_ZIP_MAX_ENTRIES * 1024)
     source.seek(0)
 
 

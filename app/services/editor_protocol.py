@@ -10,6 +10,7 @@ import zipfile
 from app.judge_catalog import (PROFILES, CATALOG_ID, CATALOG_DIGEST, bundle_profile,
     runtime_profile_id, assert_assignment_profile, profile_for_language)
 from pathlib import Path
+from .zip_safety import preflight_zip
 
 PROTOCOL = "editor-execute-v1"
 FORMAT = "zoj-editor-execute-v1"
@@ -158,6 +159,7 @@ def pack(value):
 def unpack(content):
     if len(content) > MAX_WIRE_BYTES:
         raise ValueError("Execution archive exceeds limit")
+    preflight_zip(io.BytesIO(content), max_entries=2001, max_directory_bytes=2001*512)
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         entries = archive.infolist()
         if len(entries) > 2001 or len({e.filename for e in entries}) != len(entries) or sum(e.file_size for e in entries) > MAX_FILES_BYTES + 2 * 1024**2:

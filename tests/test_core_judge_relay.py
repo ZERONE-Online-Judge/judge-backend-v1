@@ -358,7 +358,10 @@ def test_core_claim_only_persists_references_and_warms_once(context, bridge, mon
     relay.reconcile(node, SECRET, entry, client)
     bundled = fake.assignments[entry.dispatch_id]["assignment"]
     assert bundled["bundle_url"].startswith("artifact://")
-    assert all("input_url" not in case and "output_url" not in case for case in bundled["testcases"])
+    # A bundle is optional: the agent can decline oversized decompressed JSON
+    # and still execute the original independently hashed testcase objects.
+    assert all(case['input_url'].startswith('artifact://') and case['output_url'].startswith('artifact://')
+               for case in bundled['testcases'])
     assert not store.claim_bundle_warm_jobs()
 
 

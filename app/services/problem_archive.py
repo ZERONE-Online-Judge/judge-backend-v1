@@ -9,10 +9,10 @@ import json
 import logging
 import re
 import stat
-import struct
 import zlib
 import tempfile
 import zipfile
+from app.zip_safety import preflight_zip
 from contextlib import contextmanager, nullcontext
 from typing import Literal
 from urllib.parse import unquote
@@ -259,15 +259,8 @@ def read_archive(source):
         source.seek(0, 2)
         if source.tell() > MAX_UPLOAD:
             raise AppError(413, 'problem_archive_too_large', '문제 ZIP은 2 GiB 이하만 지원합니다.')
-        # Reject oversized directories before zipfile allocates per-entry objects.
-        source.seek(max(0, source.tell() - 65557))
-        trailer = source.read()
-        end = trailer.rfind(b'PK\x05\x06')
-        if end < 0 or len(trailer) - end < 22:
-            raise invalid('ZIP 종료 정보가 없습니다.')
-        _, disk, directory_disk, disk_entries, entries_count, directory_size, _, comment_size = struct.unpack('<4s4H2LH', trailer[end:end + 22])
-        if disk or directory_disk or disk_entries != entries_count or entries_count > MAX_ENTRIES or directory_size > MAX_ENTRIES * 1024 or len(trailer) - end != 22 + comment_size:
-            raise invalid('ZIP 파일 목록이 한도를 초과하거나 형식이 올바르지 않습니다.')
+        preflight_zip(source, max_entries=MAX_ENTRIES,
+                      max_directory_bytes=MAX_ENTRIES * 1024)
         source.seek(0)
         archive = zipfile.ZipFile(source)
         entries = archive.infolist()

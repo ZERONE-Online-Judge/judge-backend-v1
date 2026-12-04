@@ -11,6 +11,7 @@ import stat
 import threading
 import time
 import zipfile
+from app.zip_safety import preflight_zip
 from datetime import timedelta, timezone
 from typing import Literal
 from uuid import uuid4
@@ -36,6 +37,7 @@ ACTIVE = {"uploading", "waiting", "preparing", "judging"}
 RUNNING = {"preparing", "judging"}
 MAX_ARCHIVE = 512 * 1024**2
 MAX_CONTENT = 512 * 1024**2
+MAX_BUNDLE_BYTES = 8 * 1024**2
 HASH = r"^[a-f0-9]{64}$"
 FULL_VERIFICATION = "editor-judge-full-v1"
 SUBTASKS = "zoj-judge-subtasks-v1"
@@ -45,6 +47,36 @@ MAX_CASE_OUTPUT_BYTES = 256 * 1024
 MAX_RUN_OUTPUT_BYTES = 16 * 1024 * 1024
 _maintenance_lock = threading.Lock()
 _last_maintenance = 0.0
+
+
+def optional_testcase_bundle(testcases, content):
+    """Bundle only small datasets; repeated large blobs keep object refs.
+
+    JSON can escape a UTF-8 byte into six bytes. Bound the sum across case
+    references before decoding, so deduplication cannot hide large expansion.
+    This is an optional transfer optimization, never a testcase/file quota.
+    """
+    budget = 32
+    for case in testcases:
+        budget += 128 + 6 * (len(content[case.input_sha]) + len(content[case.answer_sha]))
+        if budget > MAX_BUNDLE_BYTES:
+            return None
+    cases = [{"display_order": case.index,
+              "input_text": content[case.input_sha].decode("utf-8-sig"),
+              "output_text": content[case.answer_sha].decode("utf-8-sig")}
+             for case in sorted(testcases, key=lambda case: case.index)]
+    raw = json.dumps({"testcases": cases}, ensure_ascii=False).encode()
+    return gzip.compress(raw, mtime=0) if len(raw) <= MAX_BUNDLE_BYTES else None
+
+
+def small_stored_bundle(key):
+    """Legacy large bundles also fall back without unbounded decompression."""
+    try:
+        with object_storage.open_reader(key) as source, gzip.GzipFile(fileobj=source) as compressed:
+            raw = compressed.read(MAX_BUNDLE_BYTES + 1)
+        return json.loads(raw)["testcases"] if len(raw) <= MAX_BUNDLE_BYTES else None
+    except (OSError, ValueError, KeyError, UnicodeError, EOFError):
+        return None
 
 
 class Strict(BaseModel):
@@ -178,6 +210,7 @@ def create(email, source, fingerprint):
         raise AppError(413, "editor_judge_archive_large", "채점 자료 ZIP은 512MiB 이하여야 합니다.")
     source.seek(0)
     try:
+        preflight_zip(source, max_entries=2102, max_directory_bytes=2102 * 512)
         archive = zipfile.ZipFile(source)
         entries = archive.infolist()
         if len(entries) > 2102 or len({i.filename for i in entries}) != len(entries):
@@ -220,11 +253,9 @@ def create(email, source, fingerprint):
         if len(content[snapshot.source.sha256]) > 1024**2:
             raise ValueError("Solution source exceeds 1MiB")
         code = content[snapshot.source.sha256].decode("utf-8-sig")
-        cases = [
-            {"display_order": c.index, "input_text": content[c.input_sha].decode("utf-8-sig"),
-             "output_text": content[c.answer_sha].decode("utf-8-sig")}
-            for c in sorted(snapshot.testcases, key=lambda c: c.index)
-        ]
+        for sha in {sha for case in snapshot.testcases for sha in (case.input_sha, case.answer_sha)}:
+            content[sha].decode("utf-8-sig")
+        bundle = optional_testcase_bundle(snapshot.testcases, content)
     except (ValueError, KeyError, UnicodeError, zipfile.BadZipFile, RuntimeError, ValidationError) as error:
         raise AppError(422, "editor_judge_snapshot_invalid", "채점 자료 형식·파일 무결성을 확인하세요.") from error
     caps = capabilities()
@@ -264,17 +295,17 @@ def create(email, source, fingerprint):
             [r.model_dump() for r in sorted(snapshot.resources, key=lambda r: r.name)],
         ], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         prefix = "editor-judge/" + account.account_id + "/" + dataset_key + "/"
-        bundle_key = prefix + "testcases.json.gz"
+        bundle_key = prefix + "testcases.json.gz" if bundle is not None else None
         case_refs = [{"display_order": c.index, "input_storage_key": prefix + c.input_sha,
                       "output_storage_key": prefix + c.answer_sha} for c in sorted(snapshot.testcases, key=lambda c: c.index)]
         resources = [{"original_filename": r.name, "role": r.role, "storage_key": prefix + r.sha256,
                       "sha256": r.sha256, **({"source_language": r.source_language, "runtime_profile_id": r.runtime_profile_id} if r.role == "checker" else {})} for r in snapshot.resources]
         hashes = sorted({sha for c in snapshot.testcases for sha in (c.input_sha, c.answer_sha)} | {r.sha256 for r in snapshot.resources})
-        written = [bundle_key, *(prefix + sha for sha in hashes)]
+        written = [*([] if bundle_key is None else [bundle_key]), *(prefix + sha for sha in hashes)]
         row = existing
         if not row:
             row = Run(operation_key=operation, owner_id=account.account_id, dataset_key=dataset_key, project_id=snapshot.project_id,
-                      fingerprint=fingerprint, testcase_count=len(cases), storage_keys=written, status="uploading",
+                      fingerprint=fingerprint, testcase_count=len(snapshot.testcases), storage_keys=written, status="uploading",
                       payload={**assignment_profile(snapshot.source.language), "language": snapshot.source.language, "source_code": code,
                                "source_name": snapshot.source.name, "context_hash": snapshot.context_hash,
                                "time_limit_ms": snapshot.time_limit_ms, "memory_limit_mb": snapshot.memory_limit_mb,
@@ -291,8 +322,8 @@ def create(email, source, fingerprint):
         run_id = row.run_id
 
     try:
-        if object_storage.size_bytes(bundle_key) is None:
-            object_storage.write_bytes(bundle_key, gzip.compress(json.dumps({"testcases": cases}, ensure_ascii=False).encode(), mtime=0), "application/gzip")
+        if bundle_key is not None and object_storage.size_bytes(bundle_key) is None:
+            object_storage.write_bytes(bundle_key, bundle, "application/gzip")
         for sha in hashes:
             if object_storage.size_bytes(prefix + sha) is None:
                 object_storage.write_bytes(prefix + sha, content[sha])
@@ -349,19 +380,24 @@ def resume(email, parent_id, operation_id):
             raise AppError(429, "editor_judge_busy", "채점 대기열이 가득 찼습니다.")
         payload = copy.deepcopy(parent.payload)
         excluded = set(payload["excluded_orders"]) | {failed}
-        if object_storage.size_bytes(payload["base_bundle_key"]) is None:
+        base_key = payload.get("base_bundle_key")
+        if base_key and object_storage.size_bytes(base_key) is None:
             raise AppError(410, "editor_judge_snapshot_expired", "임시 채점 자료가 만료되었습니다. 새 검증을 요청하세요.")
-        all_cases = json.loads(gzip.decompress(object_storage.read_bytes(payload["base_bundle_key"])))['testcases']
-        remaining = [c for c in all_cases if c['display_order'] not in excluded]
+        all_cases = small_stored_bundle(base_key) if base_key else None
+        remaining = [c for c in payload["testcases"] if c['display_order'] not in excluded]
         if len(remaining) != parent.testcase_count - 1:
             raise AppError(409, "editor_judge_snapshot_changed", "보관된 테스트 자료의 개수가 다릅니다.")
-        key = "editor-judge/" + account.account_id + "/variants/" + operation + "-" + fingerprint + ".json.gz"
-        object_storage.write_bytes(key, gzip.compress(json.dumps({"testcases": remaining}, ensure_ascii=False).encode(), mtime=0), "application/gzip")
+        key = "editor-judge/" + account.account_id + "/variants/" + operation + "-" + fingerprint + ".json.gz" if all_cases is not None else None
+        if key:
+            bundled_remaining = [c for c in all_cases if c['display_order'] not in excluded]
+            if {c['display_order'] for c in bundled_remaining} != {c['display_order'] for c in remaining}:
+                raise AppError(409, "editor_judge_snapshot_changed", "보관된 테스트 자료가 다릅니다.")
+            object_storage.write_bytes(key, gzip.compress(json.dumps({"testcases": bundled_remaining}, ensure_ascii=False).encode(), mtime=0), "application/gzip")
         payload["bundle_key"], payload["excluded_orders"] = key, sorted(excluded)
         payload["testcases"] = [c for c in payload["testcases"] if c["display_order"] != failed]
         row = Run(operation_key=operation, owner_id=account.account_id, dataset_key=parent.dataset_key,
                   project_id=parent.project_id, fingerprint=fingerprint, testcase_count=len(remaining),
-                  payload=payload, storage_keys=[key])
+                  payload=payload, storage_keys=[key] if key else [])
         db.add(row)
         try:
             db.commit()
@@ -370,7 +406,8 @@ def resume(email, parent_id, operation_id):
             existing = db.scalar(select(Run).where(Run.operation_key == operation))
             if existing and existing.fingerprint == fingerprint:
                 return public_run(existing)
-            object_storage.delete(key)
+            if key:
+                object_storage.delete(key)
             raise AppError(409, "editor_judge_request_changed", "같은 채점 요청의 자료가 변경되었습니다.")
         return public_run(row)
 
@@ -493,7 +530,7 @@ def claim_jobs(node_id, node_secret, max_count, session_factory=None):
                 # references so a download failure cannot become a no-test AC.
                 "testcases": [{**c, "input_url": object_storage.internal_presigned_get_url(c["input_storage_key"]),
                                "output_url": object_storage.internal_presigned_get_url(c["output_storage_key"])} for c in payload["testcases"]],
-                "bundle_url": object_storage.internal_presigned_get_url(payload["bundle_key"]),
+                **({"bundle_url": object_storage.internal_presigned_get_url(payload["bundle_key"])} if payload.get("bundle_key") else {}),
                 "package_files": [{**r, "asset_id": r["sha256"], "url": object_storage.internal_presigned_get_url(r["storage_key"])} for r in payload["resources"]],
             })
         db.commit()

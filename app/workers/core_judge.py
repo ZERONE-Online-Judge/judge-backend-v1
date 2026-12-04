@@ -273,11 +273,11 @@ def materialize(assignment, client, *, warm_missing=False):
     for case in cases:
         for name in ("input", "output"):
             case.pop(name + "_url", None)
-            if not bundled and not isinstance(case.get(name + "_text"), str):
+            if not isinstance(case.get(name + "_text"), str):
                 case[name + "_url"] = client.upload(case[name + "_storage_key"], case.get(name + "_sha256"))
     for asset in job.get("package_files", []):
         asset.pop("url", None)
-        if not bundled and "inline_bytes_b64" not in asset:
+        if "inline_bytes_b64" not in asset:
             asset["url"] = client.upload(asset["storage_key"], asset.get("sha256"))
     return job
 
