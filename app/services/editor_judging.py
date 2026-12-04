@@ -100,8 +100,8 @@ class Snapshot(Strict):
     project_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     context_hash: str = Field(pattern=HASH)
     source: Source
-    time_limit_ms: int = Field(ge=100, le=10000)
-    memory_limit_mb: int = Field(ge=16, le=1024)
+    time_limit_ms: int = Field(ge=100, le=15000)
+    memory_limit_mb: int = Field(ge=4, le=1024)
     collect_all_results: bool = False
     scoring_mode: Literal["icpc", "ioi"] = "icpc"
     reference_output: bool = False

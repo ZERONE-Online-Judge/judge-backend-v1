@@ -14,18 +14,18 @@ def test_reference_preserves_raw_maxima_and_separates_vm_and_submission_limits()
     config = reference["environment"]
     assert config["host"]["cpu_sockets"] == 2
     assert config["host"]["memory_capacity_gb"] == 256
-    assert config["host"]["memory_effective_rate_mt_s"] is None
-    assert config["vm"]["planned_count"] == 6
-    assert config["vm"]["vcpus_per_agent"] == 5
-    assert config["vm"]["memory_gib_per_agent"] == 26
+    assert config["host"]["memory_effective_rate_mt_s"] == 2933
+    assert config["vm"]["planned_count"] == 12
+    assert config["vm"]["vcpus_per_agent"] == 4
+    assert config["vm"]["memory_gib_per_agent"] == 8
     assert config["vm"]["submission_slots_per_agent"] == 1
-    assert config["runtime_verification"]["runtime_probe_nodes"] == 6
-    assert config["agent_configuration"]["max_parallel_testcases_per_agent"] == 4
+    assert config["runtime_verification"]["runtime_probe_nodes"] == 12
+    assert config["agent_configuration"]["max_parallel_testcases_per_agent"] == 2
     raw = json.loads((performance.DATA / "judge_tle_benchmark.json").read_text())
-    assert len(raw["cases"]) == 16
+    assert len(raw["cases"]) == 28
     assert reference["benchmark"]["runtime_metric"] == "isolate_cpu_time_ms"
-    assert reference["benchmark"]["clock_policy"]["target_mhz"] == 2200
-    assert sum(r["testcases"] for c in raw["cases"] for r in c["runs"]) == 48
+    assert reference["benchmark"]["clock_policy"]["target_mhz"] == 2000
+    assert sum(r["testcases"] for c in raw["cases"] for r in c["runs"]) == 84
     for case, published in zip(raw["cases"], reference["benchmark"]["cases"]):
         runs = case["runs"]
         assert len(runs) == 3
@@ -35,7 +35,7 @@ def test_reference_preserves_raw_maxima_and_separates_vm_and_submission_limits()
         assert all(r["condition"] == "serial" for r in runs)
         assert "loadMaxMs" not in case
     config["vm"]["planned_count"] = 100
-    assert performance.reference()["environment"]["vm"]["planned_count"] == 6
+    assert performance.reference()["environment"]["vm"]["planned_count"] == 12
 
 
 def test_estimates_use_operation_specific_maximum_and_explicit_margin():
@@ -46,7 +46,7 @@ def test_estimates_use_operation_specific_maximum_and_explicit_margin():
         assert estimate["scaled_observed_max_ms"] == c["runtimeMs"]["max"]
         assert estimate["kind"] == "conservative_budget_not_worst_case_bound"
         assert estimate["reference_runtime_metric"] == "isolate_cpu_time_ms"
-        assert estimate["reference_clock_policy"]["target_mhz"] == 2200
+        assert estimate["reference_clock_policy"]["target_mhz"] == 2000
         assert "verdict" not in estimate
         assert not estimate["extrapolated"]
     legacy = performance.estimate("cpp17", "quadratic", 10000, 1)
@@ -102,7 +102,7 @@ def test_registered_tools_expose_context_without_changing_problem_limits(agent_c
     assert result["memory_limit_mb"] == original_problem["memory_limit_mb"]
     assert result["active_agents"] == 0
     assert result["active_submission_slots"] == 0
-    assert result["performance_reference"]["environment"]["vm"]["planned_count"] == 6
+    assert result["performance_reference"]["environment"]["vm"]["planned_count"] == 12
     assert result["performance_evidence_file"] == "judge-performance"
     estimate = agent.handle_tool(
         row,
@@ -125,3 +125,16 @@ def test_registered_tools_expose_context_without_changing_problem_limits(agent_c
     files = caps.make_manifest(context_data, row.evidence, state["references"])
     assert files["judge-performance"]["read_only"]
     assert "benchmark" in json.loads(files["judge-performance"]["text"])
+
+
+def test_current_calibration_covers_all_active_tool_languages():
+    raw = json.loads((performance.DATA / "judge_tle_benchmark.json").read_text())
+    active = performance.reference()["environment"]["runtime_verification"]["active_languages"]
+    for language in active:
+        for profile in ("modulo", "dependent", "memory", "search"):
+            result = performance.estimate(language, "linear", 1000, 1, profile)
+            assert result["language"] == language
+            assert result["reference_source"].startswith("https://contest.zoj.kr/guides/")
+    assert {c["language"] for c in raw["cases"]} == set(active) | {"python313"}
+    assert raw["evidence"]["exactTimingCoverage"]["complete"]
+    assert raw["evidence"]["agentStageLogCoverage"]["complete"]

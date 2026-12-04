@@ -71,8 +71,9 @@ class ArchiveProblem(ProblemStatements, ProgrammingLanguages, ArchiveModel):
     title: str = Field(min_length=1, max_length=255)
     statement: str = Field(max_length=4 * 1024 * 1024)
     editorial: str = Field(default='', max_length=4 * 1024 * 1024)
-    time_limit_ms: StrictInt = Field(ge=100, le=10000)
-    memory_limit_mb: StrictInt = Field(ge=16, le=1024)
+    # Include Editor base limits without rejecting older 100ms packages.
+    time_limit_ms: StrictInt = Field(ge=100, le=15000)
+    memory_limit_mb: StrictInt = Field(ge=4, le=1024)
     language_resource_limits: dict[str, ResourceLimit] = Field(default_factory=dict, max_length=7)
     display_order: StrictInt = Field(ge=1, le=1_000_000)
 

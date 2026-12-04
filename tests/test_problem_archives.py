@@ -84,6 +84,22 @@ def mutate_zip(content, change):
     return result.getvalue()
 
 
+@pytest.mark.parametrize('time_ms,memory_mb', [(100, 16), (1234, 16), (250, 4), (15000, 4), (15000, 1024)])
+def test_editor_and_legacy_base_limits_survive_archive_roundtrip(context, time_ms, memory_mb):
+    c = context
+    response = client.patch(c['prefix']+'/problems/'+c['pid'], headers=c['owner'],
+                            json={'time_limit_ms': time_ms, 'memory_limit_mb': memory_mb})
+    assert response.status_code == 200, response.text
+    content = export(c)
+    inspected = upload(c, content)
+    assert inspected.status_code == 200, inspected.text
+    imported = upload(c, content, 'import')
+    assert imported.status_code == 200, imported.text
+    copied = imported.json()['data']
+    assert copied['time_limit_ms'] == time_ms
+    assert copied['memory_limit_mb'] == memory_mb
+
+
 def multilingual_values(c):
     image = next(a for a in store.problem_assets_for_problem(c['cid'], c['pid']) if a.mime_type == 'image/png')
     return {'default_statement_language': 'korean',
