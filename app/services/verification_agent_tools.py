@@ -388,6 +388,8 @@ def run_code(row, state, files, context, artifact_id, orders, probe=None):
             raise ToolError(
                 "문제·테스트 자료가 변경되었습니다. 이전 버전으로 추가 실행하지 않습니다. 다시 채점하세요."
             )
+        from app.source_limits import require_source_size
+        require_source_size(code)
         submission_id = str(uuid4())
         sub = SubmissionRow(
             submission_id=submission_id,

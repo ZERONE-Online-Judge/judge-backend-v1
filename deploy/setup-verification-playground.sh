@@ -24,15 +24,7 @@ if ! docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'; then
   systemctl reload docker
 fi
 docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'
-catalog_digest=$(python3 - "$BACKEND_DIR/playground/judge_catalog.py" <<'PY_CATALOG'
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("judge_catalog", sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-print(module.CATALOG_DIGEST)
-PY_CATALOG
-)
-image="zoj-verification-playground:catalog-${catalog_digest:0:24}"
+image=$(python3 "$DEPLOY_DIR/playground_image.py")
 docker build -f "$BACKEND_DIR/playground/Dockerfile.runner" -t "$image" "$BACKEND_DIR/playground"
 # Verify the runtime is selected by Docker itself; guest output is not proof.
 id=$(docker create --runtime runsc --network none --entrypoint /bin/true "$image")

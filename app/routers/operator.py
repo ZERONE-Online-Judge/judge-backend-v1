@@ -1,4 +1,5 @@
 from app.judge_languages import JudgeLanguage
+from app.source_limits import SourceCode
 import asyncio
 import re
 from datetime import datetime, timedelta
@@ -240,7 +241,7 @@ class ContestDiscordWebhookCreateRequest(ContestDiscordWebhookUpdateRequest):
 
 class OperatorTestSubmissionRequest(BaseModel):
     language: str
-    source_code: str
+    source_code: SourceCode
     verification_asset_id: str | None = None
 
 

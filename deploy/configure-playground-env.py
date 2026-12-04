@@ -3,13 +3,9 @@
 from pathlib import Path
 import os
 import secrets
-import importlib.util
+from playground_image import runner_image
 
-catalog_path = Path(__file__).resolve().parents[1] / "playground/judge_catalog.py"
-spec = importlib.util.spec_from_file_location("judge_catalog", catalog_path)
-catalog = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(catalog)
-image = "zoj-verification-playground:catalog-" + catalog.CATALOG_DIGEST[:24]
+image = runner_image()
 
 root = Path(__file__).resolve().parent / "env"
 backend = root / "backend.env"

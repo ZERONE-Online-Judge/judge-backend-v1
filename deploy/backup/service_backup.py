@@ -59,6 +59,24 @@ def valid_image(value):
     return value
 
 
+def runner_images(inventory, configured):
+    """Include the runner actually used by the live playground controller."""
+    runners = set()
+    for row in inventory:
+        config = row.get('Config', {})
+        if config.get('Labels', {}).get('com.docker.compose.service') != 'playground-control':
+            continue
+        environment = dict(item.split('=', 1) for item in config.get('Env', []) if '=' in item)
+        runners.add(environment.get('PLAYGROUND_IMAGE') or 'zoj-verification-playground:1')
+    # Old installations saved this fixed default in config.json. Once the live
+    # controller selects a catalog image, an absent obsolete tag must not stop
+    # backups or replace the runner needed to restore that controller.
+    extras = set(configured)
+    if runners:
+        extras.discard('zoj-verification-playground:1')
+    return sorted(extras | runners)
+
+
 def lvs(path=None):
     command = ['lvs', '--reportformat', 'json', '--units', 'b', '--nosuffix',
                '-o', 'vg_name,lv_name,lv_uuid,origin,lv_attr,data_percent,lv_tags']
@@ -170,8 +188,8 @@ class Backup:
         self.images.mkdir(mode=0o700, parents=True, exist_ok=True)
         image_ids = {row['image'] for row in services.values()}
         # Also preserve the runner image used by the playground control service.
-        for name in self.config.get('extra_images', []):
-            image_ids.add(valid_image(run(['docker', 'image', 'inspect', '--format', '{{.Id}}', name]).decode().strip()))
+        for name in runner_images(getattr(self, 'runtime_inventory', []), self.config.get('extra_images', [])):
+            image_ids.add(valid_image(run(['docker', 'image', 'inspect', '--format', '{{.Id}}', '--', name]).decode().strip()))
         result = {}
         for image_id in sorted(image_ids):
             path = self.images / (image_id.split(':')[1] + '.tar')

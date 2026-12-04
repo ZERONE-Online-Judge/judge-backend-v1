@@ -130,7 +130,9 @@ health_via_nginx "$target"
 log "start verification worker against the deployed API"
 if [ -f "$DEPLOY_DIR/env/playground.env" ]; then
   log "update isolated verification playground"
-  docker build -f "$BACKEND_DIR/playground/Dockerfile.runner" -t zoj-verification-playground:1 "$BACKEND_DIR/playground"
+  playground_image=$(python3 "$DEPLOY_DIR/playground_image.py")
+  docker build -f "$BACKEND_DIR/playground/Dockerfile.runner" -t "$playground_image" "$BACKEND_DIR/playground"
+  python3 "$DEPLOY_DIR/configure-playground-env.py"
   compose --profile verification-playground up -d --build playground-control
 fi
 RELEASE_VERSION="$release_version" compose up -d --build verification-ai-worker

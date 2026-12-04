@@ -1,6 +1,7 @@
 from __future__ import annotations
 from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
 from app.submission_catalog import metadata as language_metadata
+from app.source_limits import MAX_SOURCE_BYTES
 """Shared, versioned explanations for operator verification verdict mismatches.
 
 No model output executes code or changes a judge verdict. Only the background
@@ -41,7 +42,6 @@ from app.settings import settings
 
 PROMPT_VERSION = "verification-review-v1"
 PENDING = {"waiting", "preparing", "judging"}
-MAX_SOURCE_BYTES = 1024 * 1024
 
 
 def enabled():

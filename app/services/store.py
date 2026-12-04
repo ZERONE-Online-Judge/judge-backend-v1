@@ -454,6 +454,8 @@ def _submission(row: SubmissionRow, include_source: bool = True, *, staff_titles
 
 
 def _normalize_source_code(source_code: str) -> str:
+    from app.source_limits import require_source_size
+    require_source_size(source_code)
     return source_code.replace("\r\n", "\n").replace("\r", "\n")
 
 
