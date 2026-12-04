@@ -1,3 +1,6 @@
+from app.judge_catalog import assignment_profile, CATALOG_ID, CATALOG_DIGEST
+from app.checker_profiles import checker_metadata
+from app.submission_catalog import require_current as require_current_catalog, current as current_catalog, metadata as language_metadata
 """Staged judging: immutable inputs and evidence, explicit atomic score updates."""
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -67,7 +70,8 @@ def context_snapshot(db, problem_id):
     for asset in assets:
         for role in ("package-resource", "checker", "validator"):
             if f"/package-files/{role}/" in asset.storage_key:
-                files.append({**_asset(asset).model_dump(mode="json"), "role": role})
+                files.append({**_asset(asset).model_dump(mode="json"), "role": role,
+                              **(checker_metadata(asset.original_filename, asset.source_language) if role == "checker" else {})})
                 break
     from app.orm_models import ContestRow
     contest = db.get(ContestRow, problem.contest_id)
@@ -84,10 +88,11 @@ def context_snapshot(db, problem_id):
 def context_digest(context):
     # Editorial/display edits do not invalidate actual judge evidence.
     return digest({
+        "catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST,
         "scoring_mode": context.get("scoring_mode", "icpc"),
         "subtasks": (context.get("testcase_set") or {}).get("subtasks", []),
         "problem": {name: context["problem"].get(name) for name in (
-            "problem_id", "time_limit_ms", "memory_limit_mb", "language_resource_limits",
+            "problem_id", "time_limit_ms", "memory_limit_mb", "language_resource_limits", "allowed_languages",
         )},
         "testcase_set_id": (context["testcase_set"] or {}).get("testcase_set_id"),
         "testcases": [{name: case.get(name) for name in (
@@ -95,7 +100,7 @@ def context_digest(context):
             "input_sha256", "output_sha256", "time_limit_ms_override", "memory_limit_mb_override",
         )} for case in context["testcases"]],
         "package_files": [{name: asset.get(name) for name in (
-            "asset_id", "role", "storage_key", "sha256",
+            "asset_id", "role", "storage_key", "sha256", "source_language", "runtime_profile_id",
         )} for asset in context["package_files"]],
     })
 
@@ -139,6 +144,7 @@ def _create(store, cid, *, submission_id=None, problem_id=None, team_id=None, la
             target = db.get(SubmissionRow, submission_id)
             if not target or target.contest_id != cid:
                 raise AppError(404, "not_found", "제출을 찾을 수 없습니다.")
+            require_current_catalog(target)
             from app.orm_models import VerificationExecutionRow
             if db.get(VerificationExecutionRow, submission_id):
                 conflict("검증 코드는 문제 관리의 ‘검증 코드 채점’에서 다시 채점해 주세요. 전체 테스트의 실행 기록을 새로 저장합니다.")
@@ -162,11 +168,16 @@ def _create(store, cid, *, submission_id=None, problem_id=None, team_id=None, la
         rows = list(db.scalars(select(SubmissionRow).where(*filters)
             .order_by(SubmissionRow.submission_id).with_for_update()
             .execution_options(populate_existing=True)))
+        skipped_legacy = sum(not current_catalog(row) for row in rows)
+        rows = [row for row in rows if current_catalog(row)]
         skipped = sum(row.status not in FINAL for row in rows)
         if submission_id and skipped:
             conflict("진행 중인 제출은 채점이 끝난 뒤 다시 요청해 주세요.")
         rows = [row for row in rows if row.status in FINAL]
         if not rows:
+            if skipped_legacy:
+                raise AppError(409, "legacy_submission_immutable", "이전 채점 환경의 제출은 보존되며 재채점할 수 없습니다.",
+                               {"skipped_legacy": skipped_legacy, "legacy_skip_reason": "legacy_submission_immutable"})
             conflict("선택한 범위에 채점이 완료된 참가자 제출이 없습니다.")
         ids = [row.submission_id for row in rows]
         if db.scalar(select(Item.rejudging_item_id).where(Item.active_submission_id.in_(ids)).limit(1)):
@@ -181,7 +192,8 @@ def _create(store, cid, *, submission_id=None, problem_id=None, team_id=None, la
             status="pending", reason=reason.strip(), scope={
                 "kind": "submission" if submission_id else "problem",
                 "submission_id": submission_id, "team_id": team_id, "language": language,
-                "skipped_pending": skipped,
+                "skipped_pending": skipped, "skipped_legacy": skipped_legacy,
+                "legacy_skip_reason": "legacy_submission_immutable" if skipped_legacy else None,
             }, judge_context=context, context_hash=context_digest(context),
             requested_by_name=actor.display_name, requested_by_email=actor.email)
         db.add(batch)
@@ -198,7 +210,7 @@ def _create(store, cid, *, submission_id=None, problem_id=None, team_id=None, la
         for index, row in enumerate(rows):
             run = db.get(VerificationRunRow, row.submission_id)
             previous = result_snapshot(row)
-            previous.update({"source_sha256": hashlib.sha256(row.source_code.encode()).hexdigest(), "language": row.language})
+            previous.update({**language_metadata(row), "source_sha256": hashlib.sha256(row.source_code.encode()).hexdigest(), "language": row.language})
             if run:
                 previous["verification_context_hash"] = run.context_hash
                 previous["analysis_id"] = run.analysis_id
@@ -230,6 +242,9 @@ def claim_payload(db, job, submission, item, *, core_references=False):
     """Use the immutable manifest for references or fresh direct-agent URLs."""
     batch = db.get(Batch, item.rejudging_id)
     context = deepcopy(batch.judge_context)
+    for asset in context.get("package_files", []):
+        if asset.get("role") == "checker":
+            asset.update(checker_metadata(asset["original_filename"], asset.get("source_language")))
     if not core_references:
         bundle_key = context.pop("bundle_storage_key", None)
         context["bundle_url"] = object_storage.internal_presigned_get_url(bundle_key) if (
@@ -252,7 +267,7 @@ def claim_payload(db, job, submission, item, *, core_references=False):
             "scoring_snapshot": {**frozen, "lease_token": job.lease_token}}
         context["collect_all_results"] = True
     from app.services.store import _job
-    return {**_job(job).model_dump(mode="json"), "lease_token": job.lease_token,
+    return {**_job(job).model_dump(mode="json"), **assignment_profile(submission.language), "lease_token": job.lease_token,
         "submission": candidate_submission(submission, item).model_dump(mode="json"),
         **context}
 
@@ -321,7 +336,7 @@ def batch_summary(db, batch, *, counts=None):
     return jsonable_encoder({name: getattr(batch, name) for name in (
         "rejudging_id", "contest_id", "problem_id", "reason", "scope", "requested_by_name",
         "requested_by_email", "decided_by_email", "created_at", "decided_at",
-    )} | {"status": status, "total": total, "completed": completed, "system_errors": errors,
+    )} | {"skipped_legacy": (batch.scope or {}).get("skipped_legacy",0), "legacy_skip_reason": (batch.scope or {}).get("legacy_skip_reason"), "status": status, "total": total, "completed": completed, "system_errors": errors,
         "changed_verdicts": changed, "problem_code": batch.judge_context["problem"]["problem_code"],
         "problem_title": batch.judge_context["problem"]["title"]})
 
@@ -409,7 +424,7 @@ def detail(store, cid, bid, offset=0, limit=50):
         batch = get_batch(db, cid, bid)
         rows = db.execute(select(Item, SubmissionRow).join(SubmissionRow, Item.submission_id == SubmissionRow.submission_id)
             .where(Item.rejudging_id == bid).order_by(SubmissionRow.submitted_at, Item.submission_id).offset(offset).limit(limit))
-        items = [{"submission_id": submission.submission_id, "language": submission.language,
+        items = [{**language_metadata(submission), "submission_id": submission.submission_id, "language": submission.language,
             "submitted_at": submission.submitted_at, "submission_kind": submission.submission_kind,
             "original_result": item.original_result, "candidate_result": item.candidate_result,
             "changed": item.candidate_result.get("status") in FINAL and any(
@@ -447,6 +462,7 @@ def decide(store, cid, bid, action, actor):
             from app.services.rejudging_notifications import create_for_change
             for item in items:
                 submission = db.scalar(select(SubmissionRow).where(SubmissionRow.submission_id == item.submission_id).with_for_update())
+                require_current_catalog(submission)
                 old = item.original_result
                 if submission is None or result_snapshot(submission) != {name: old.get(name) for name in RESULT_FIELDS} or (
                     hashlib.sha256(submission.source_code.encode()).hexdigest() != old["source_sha256"] or submission.language != old["language"]

@@ -10,6 +10,7 @@ import httpx
 from app.services import verification_ai as ai
 from app.services import verification_agent_tools as caps
 from app.settings import settings
+from app.judge_catalog import ACTIVE_LANGUAGES, CATALOG_ID, CATALOG_DIGEST, bundle_profile
 
 MAX_FILE = 256 * 1024
 MAX_TOTAL = 2 * 1024 * 1024
@@ -158,7 +159,7 @@ def handle(row, context, state, files, name, args, call_id):
                 )
             return put(state, path, text.replace(old, new, 1).encode())
         if (
-            args["language"] not in {"c99", "cpp17", "python311", "python313", "java8", "pypy3", "kotlin"}
+            args["language"] not in ACTIVE_LANGUAGES
             or len(raw) > caps.MAX_SOURCE
             or len(state["artifacts"]) >= 4
         ):
@@ -194,7 +195,7 @@ def handle(row, context, state, files, name, args, call_id):
             )
         readonly = sorted(state.get("workspace_readonly", {}))
         request_id = ai.digest(
-            [row.analysis_id, call_id, workspace, command, seconds, readonly]
+            [row.analysis_id, call_id, workspace, command, seconds, readonly, CATALOG_ID, CATALOG_DIGEST]
         )
         existing = next((r for r in executions if r["request_id"] == request_id), None)
         if existing:
@@ -210,6 +211,7 @@ def handle(row, context, state, files, name, args, call_id):
         if request_id not in attempts:
             attempts.append(request_id)
         payload = {
+            **bundle_profile(),
             "request_id": request_id,
             "files": workspace,
             "executables": [
@@ -249,7 +251,8 @@ def handle(row, context, state, files, name, args, call_id):
                 "격리 플레이그라운드 실행이 실패했습니다. 런타임·이미지·실행 제한을 확인하세요."
             )
         data = response.json()
-        if data.get("runtime") != "gvisor" or data.get("network") != "disabled":
+        if (data.get("runtime") != "gvisor" or data.get("network") != "disabled"
+                or data.get("catalog_digest") != CATALOG_DIGEST):
             raise caps.ToolError("요구한 격리 실행 환경이 아닙니다.")
         changed = data.get("files")
         if not isinstance(changed, dict):

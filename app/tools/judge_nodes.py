@@ -11,6 +11,7 @@ from app.models import JudgeJobStatus, SubmissionStatus, now_utc
 from app.orm_models import JudgeJobRow, JudgeNodeRow, SubmissionRow, EditorJudgeRunRow, EditorExecutionTaskRow
 from app.services.security import hash_password
 from app.services.store import store
+from app.submission_catalog import current as current_catalog
 
 
 def update_credential(name: str, *, enabled: bool | None = None, secret: str | None = None) -> None:
@@ -28,6 +29,14 @@ def update_credential(name: str, *, enabled: bool | None = None, secret: str | N
                 JudgeJobRow.status == JudgeJobStatus.RUNNING.value,
             ).order_by(JudgeJobRow.judge_job_id).with_for_update()).all()
             for job in jobs:
+                submission = db.get(SubmissionRow, job.submission_id)
+                if not current_catalog(submission):
+                    # Retired receipts are immutable, including their progress.
+                    # Release the obsolete lease without replaying its runtime.
+                    job.status = JudgeJobStatus.FAILED.value
+                    job.assigned_node_id = job.lease_token = job.leased_at = None
+                    job.completed_at = now_utc()
+                    continue
                 job.status = JudgeJobStatus.PENDING.value
                 job.assigned_node_id = None
                 job.lease_token = None

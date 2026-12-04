@@ -1,3 +1,4 @@
+from app.checker_profiles import checker_metadata
 """Authenticated Editor snapshots dispatched to the existing judge protocol."""
 import gzip
 import base64
@@ -26,7 +27,8 @@ from app.services.errors import AppError
 from app.services.node_credentials import valid_node_credential
 from app.services.storage import object_storage
 from app.settings import settings
-from app.judge_languages import DEFAULT_LANGUAGES, LANGUAGES, NEW_LANGUAGES, RUNTIME_CAPABILITY
+from app.judge_languages import DEFAULT_LANGUAGES, LANGUAGES, NEW_LANGUAGES, RUNTIME_CAPABILITY, JudgeLanguage
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST, assignment_profile, assert_assignment_profile
 from app.services.problem_archive import ResourceLimit
 from app.language_limits import agent_problem
 
@@ -51,7 +53,7 @@ class Strict(BaseModel):
 
 class Source(Strict):
     name: str = Field(min_length=1, max_length=150)
-    language: Literal["cpp17", "python311", "python313", "c99", "java8", "pypy3", "kotlin"]
+    language: JudgeLanguage
     sha256: str = Field(pattern=HASH)
 
 
@@ -84,6 +86,8 @@ def case_result_value(item):
 class Resource(Strict):
     name: str = Field(min_length=1, max_length=150)
     role: Literal["checker", "package-resource"]
+    source_language: JudgeLanguage | None = None
+    runtime_profile_id: str | None = None
     sha256: str = Field(pattern=HASH)
 
     @field_validator("name")
@@ -96,6 +100,9 @@ class Resource(Strict):
 
 class Snapshot(Strict):
     format: Literal["zoj-editor-judge-v1"]
+    catalog_id: Literal[CATALOG_ID]
+    catalog_digest: Literal[CATALOG_DIGEST]
+    runtime_profile_id: str
     operation_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     project_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     context_hash: str = Field(pattern=HASH)
@@ -105,7 +112,7 @@ class Snapshot(Strict):
     collect_all_results: bool = False
     scoring_mode: Literal["icpc", "ioi"] = "icpc"
     reference_output: bool = False
-    language_resource_limits: dict[str, ResourceLimit] = Field(default_factory=dict, max_length=7)
+    language_resource_limits: dict[str, ResourceLimit] = Field(default_factory=dict, max_length=len(LANGUAGES))
 
     @field_validator("language_resource_limits")
     @classmethod
@@ -134,6 +141,7 @@ def owner(db, email, lock=False):
 
 def public_run(row):
     return {
+        **{name: row.payload.get(name) for name in ("catalog_id", "catalog_digest", "runtime_profile_id")},
         "id": row.run_id, "status": row.status,
         "progress_current": row.progress_current, "progress_total": row.testcase_count,
         "progress_phase": row.progress_phase if row.status == "judging" else None,
@@ -146,10 +154,11 @@ def public_run(row):
 def capabilities():
     with SessionLocal() as db:
         nodes = db.scalars(select(JudgeNodeRow).where(JudgeNodeRow.schedulable.is_(True), JudgeNodeRow.allow_editor.is_(True))).all()
+        nodes = [node for node in nodes if RUNTIME_CAPABILITY in (node.execution_capabilities or [])]
         versions = sorted({(n.agent_version, n.execution_revision or "") for n in nodes})
         revision = hashlib.sha256(json.dumps([FULL_VERIFICATION, settings.release_version, versions], separators=(",", ":")).encode()).hexdigest()[:16]
         return {
-            "backend": "zoj", "runtime_revision": "zoj-judge-" + revision,
+            "backend": "zoj", "catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST, "runtime_revision": "zoj-judge-" + revision,
             "languages": list(DEFAULT_LANGUAGES),
             "full_suite_protocol": FULL_VERIFICATION,
             "subtask_protocol": SUBTASKS,
@@ -184,6 +193,8 @@ def create(email, source, fingerprint):
         if archive.getinfo("manifest.json").file_size > 2 * 1024**2:
             raise ValueError("Snapshot manifest exceeds 2MiB")
         snapshot = Snapshot.model_validate_json(archive.read("manifest.json"))
+        if snapshot.runtime_profile_id != CATALOG_ID + ":" + snapshot.source.language:
+            raise ValueError("runtime_profile_mismatch")
         if len({c.index for c in snapshot.testcases}) != len(snapshot.testcases):
             raise ValueError("Duplicate testcase order")
         if sum(r.role == "checker" for r in snapshot.resources) != 1 or len({r.name for r in snapshot.resources}) != len(snapshot.resources):
@@ -194,6 +205,11 @@ def create(email, source, fingerprint):
         if {i.filename for i in entries} != {"manifest.json", *("blobs/" + s for s in hashes)}:
             raise ValueError("Snapshot files do not match the manifest")
         content = {}
+        for resource in snapshot.resources:
+            if resource.role == "checker":
+                expected = checker_metadata(resource.name, resource.source_language)
+                if resource.runtime_profile_id != expected["runtime_profile_id"]:
+                    raise ValueError("runtime_profile_mismatch")
         for sha in hashes:
             if archive.getinfo("blobs/" + sha).file_size > 128 * 1024**2:
                 raise ValueError("A snapshot file exceeds 128MiB")
@@ -242,7 +258,7 @@ def create(email, source, fingerprint):
         if not existing and db.scalar(select(func.count()).select_from(Run).where(Run.status.in_(ACTIVE))) >= 256:
             raise AppError(429, "editor_judge_busy", "채점 대기열이 가득 찼습니다. 잠시 후 다시 요청하세요.")
         dataset_key = hashlib.sha256(json.dumps([
-            snapshot.project_id, snapshot.context_hash, snapshot.time_limit_ms, snapshot.memory_limit_mb, snapshot.reference_output, snapshot.scoring_mode,
+            snapshot.catalog_id, snapshot.catalog_digest, snapshot.project_id, snapshot.context_hash, snapshot.time_limit_ms, snapshot.memory_limit_mb, snapshot.reference_output, snapshot.scoring_mode,
             {key: value.model_dump(exclude_none=True) for key,value in snapshot.language_resource_limits.items()},
             [c.model_dump() for c in sorted(snapshot.testcases, key=lambda c: c.index)],
             [r.model_dump() for r in sorted(snapshot.resources, key=lambda r: r.name)],
@@ -252,14 +268,14 @@ def create(email, source, fingerprint):
         case_refs = [{"display_order": c.index, "input_storage_key": prefix + c.input_sha,
                       "output_storage_key": prefix + c.answer_sha} for c in sorted(snapshot.testcases, key=lambda c: c.index)]
         resources = [{"original_filename": r.name, "role": r.role, "storage_key": prefix + r.sha256,
-                      "sha256": r.sha256} for r in snapshot.resources]
+                      "sha256": r.sha256, **({"source_language": r.source_language, "runtime_profile_id": r.runtime_profile_id} if r.role == "checker" else {})} for r in snapshot.resources]
         hashes = sorted({sha for c in snapshot.testcases for sha in (c.input_sha, c.answer_sha)} | {r.sha256 for r in snapshot.resources})
         written = [bundle_key, *(prefix + sha for sha in hashes)]
         row = existing
         if not row:
             row = Run(operation_key=operation, owner_id=account.account_id, dataset_key=dataset_key, project_id=snapshot.project_id,
                       fingerprint=fingerprint, testcase_count=len(cases), storage_keys=written, status="uploading",
-                      payload={"language": snapshot.source.language, "source_code": code,
+                      payload={**assignment_profile(snapshot.source.language), "language": snapshot.source.language, "source_code": code,
                                "source_name": snapshot.source.name, "context_hash": snapshot.context_hash,
                                "time_limit_ms": snapshot.time_limit_ms, "memory_limit_mb": snapshot.memory_limit_mb,
                                "language_resource_limits": {key: value.model_dump(exclude_none=True) for key,value in snapshot.language_resource_limits.items()},
@@ -428,7 +444,9 @@ def claim_jobs(node_id, node_secret, max_count, session_factory=None):
         if not valid_node_credential(node, node_secret):
             raise ValueError("node secret invalid")
         cutoff = now_utc() - timedelta(seconds=settings.judge_lease_timeout_seconds)
-        expired = db.scalars(select(Run).where(Run.status.in_(RUNNING), Run.leased_at < cutoff).with_for_update(skip_locked=True)).all()
+        expired = db.scalars(select(Run).where(Run.status.in_(RUNNING), Run.leased_at < cutoff,
+            Run.payload["catalog_id"].as_string() == CATALOG_ID,
+            Run.payload["catalog_digest"].as_string() == CATALOG_DIGEST).with_for_update(skip_locked=True)).all()
         for row in expired:
             row.status = "waiting" if row.attempts < 3 else "system_error"
             row.assigned_node_id = row.lease_token = row.leased_at = None
@@ -446,6 +464,7 @@ def claim_jobs(node_id, node_secret, max_count, session_factory=None):
             db.commit()
             return []
         query = select(Run).where(Run.status == "waiting")
+        query = query.where(Run.payload["catalog_id"].as_string() == CATALOG_ID, Run.payload["catalog_digest"].as_string() == CATALOG_DIGEST)
         if RUNTIME_CAPABILITY not in (node.execution_capabilities or []):
             query = query.where(Run.payload["language"].as_string().not_in(NEW_LANGUAGES))
         if FULL_VERIFICATION not in (node.execution_capabilities or []):
@@ -464,6 +483,7 @@ def claim_jobs(node_id, node_secret, max_count, session_factory=None):
             payload = row.payload
             jobs.append({
                 "judge_job_id": row.run_id, "lease_token": row.lease_token,
+                **assignment_profile(payload["language"]),
                 "submission": {"submission_id": row.run_id, "submission_kind": "editor_verification", "language": payload["language"], "source_code": payload["source_code"]},
                 "collect_all_results": bool(payload.get("collect_all_results")),
                 "scoring_mode": payload.get("scoring_mode", "icpc"),
@@ -558,6 +578,7 @@ def update(run_id, node_secret, lease_token, *, result=None, status=None, curren
         node = db.get(JudgeNodeRow, row.assigned_node_id) if row.assigned_node_id else None
         if not valid_node_credential(node, node_secret):
             raise ValueError("node secret invalid")
+        assert_assignment_profile(row.payload, row.payload.get("language"))
         if not row.lease_token or not hmac.compare_digest(row.lease_token.encode(), lease_token.encode()):
             raise ValueError("lease mismatch")
         if result is not None and row.status not in ACTIVE:

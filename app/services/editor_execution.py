@@ -16,6 +16,7 @@ from app.services.errors import AppError
 from app.services.node_credentials import valid_node_credential
 from app.services.storage import object_storage
 from app.settings import settings
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST, CATALOG_CAPABILITY, bundle_profile, assert_assignment_profile
 
 ACTIVE = {"uploading", "waiting", "running"}
 _gc_lock = threading.Lock()
@@ -42,9 +43,10 @@ def stats(session_factory=None):
 def capabilities():
     with SessionLocal() as db:
         nodes = db.scalars(select(JudgeNodeRow).where(JudgeNodeRow.schedulable.is_(True), JudgeNodeRow.allow_editor.is_(True))).all()
-        ready = [n for n in nodes if PROTOCOL in (n.execution_capabilities or []) and n.execution_revision and editor_judging.aware(n.last_heartbeat_at) >= now_utc() - timedelta(seconds=settings.judge_node_active_window_seconds)]
+        ready = [n for n in nodes if {PROTOCOL, CATALOG_CAPABILITY} <= set(n.execution_capabilities or []) and n.execution_revision and editor_judging.aware(n.last_heartbeat_at) >= now_utc() - timedelta(seconds=settings.judge_node_active_window_seconds)]
         revision = hashlib.sha256(json.dumps(sorted((n.agent_version, n.execution_revision or "") for n in ready)).encode()).hexdigest()[:20]
-        return {"protocol": PROTOCOL, "online_nodes": len(ready), "runtime_revision": "editor-agent-" + revision,
+        return {"catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST,
+                "protocol": PROTOCOL, "online_nodes": len(ready), "runtime_revision": "editor-agent-" + revision,
                 "job_kinds": ["prepare", "verify", "validator-tests", "checker-tests", "stress", "package", "render"]}
 
 
@@ -52,7 +54,8 @@ def public(row, include_result=False):
     result = None
     if include_result and row.status == "completed" and row.result_key:
         result = json.loads(object_storage.read_bytes(row.result_key))
-    return {"id": row.task_id, "status": row.status, "node_name": row.node_name,
+    return {**{name: row.payload.get(name) for name in ("catalog_id", "catalog_digest", "runtime_profile_id")},
+            "id": row.task_id, "status": row.status, "node_name": row.node_name,
             "agent_version": row.agent_version, "execution_revision": row.payload.get("execution_revision"), "error": row.error, "result": result}
 
 
@@ -84,7 +87,7 @@ def create(email, content, fingerprint):
         row = previous
         if not row:
             row = Task(task_id=task_id, operation_key=operation, owner_id=account.account_id, fingerprint=fingerprint, status="uploading",
-                   input_key=key, payload={"config": payload["config"], "runtime": payload["runtime"], "job_kind": payload["job_kind"], "input_sha256": fingerprint, "requires_zoj_runtime": True})
+                   input_key=key, payload={**bundle_profile("editor-renderer-v2" if payload["runtime"] == "renderer" else "editor-runtime-v2"), "config": payload["config"], "runtime": payload["runtime"], "job_kind": payload["job_kind"], "input_sha256": fingerprint, "requires_zoj_runtime": True})
             db.add(row)
         db.commit()
 
@@ -117,7 +120,10 @@ def get(email, task_id, cancel=False):
 
 def recover(db):
     cutoff = now_utc() - timedelta(seconds=settings.judge_lease_timeout_seconds)
-    for row in db.scalars(select(Task).where(Task.status == "running", (Task.leased_at < cutoff) | Task.leased_at.is_(None)).with_for_update(skip_locked=True)):
+    for row in db.scalars(select(Task).where(Task.status == "running",
+            Task.payload["catalog_id"].as_string() == CATALOG_ID,
+            Task.payload["catalog_digest"].as_string() == CATALOG_DIGEST,
+            (Task.leased_at < cutoff) | Task.leased_at.is_(None)).with_for_update(skip_locked=True)):
         row.status = "waiting" if row.attempts < 3 else "failed"
         row.assigned_node_id = row.lease_token = row.leased_at = None
         if row.status == "failed":
@@ -153,10 +159,11 @@ def claim_jobs(node_id, node_secret, max_count, session_factory=None):
         recover(db)
         db.flush()
         capacity = min(max_count, settings.judge_claim_max_batch_size, available_slots(db, node))
-        if not node.allow_editor or PROTOCOL not in (node.execution_capabilities or []) or not node.execution_revision or capacity <= 0:
+        if not node.allow_editor or not {PROTOCOL, CATALOG_CAPABILITY} <= set(node.execution_capabilities or []) or not node.execution_revision or capacity <= 0:
             db.commit()
             return []
-        query = select(Task).where(Task.status == "waiting")
+        query = select(Task).where(Task.status == "waiting", Task.payload["catalog_id"].as_string() == CATALOG_ID,
+                                   Task.payload["catalog_digest"].as_string() == CATALOG_DIGEST)
         if "editor-zoj-runtime-v1" not in (node.execution_capabilities or []):
             query = query.where(Task.payload["requires_zoj_runtime"].as_boolean().is_not(True))
         if "editor-icpc-languages-v1" not in (node.execution_capabilities or []):
@@ -170,6 +177,7 @@ def claim_jobs(node_id, node_secret, max_count, session_factory=None):
             row.attempts += 1
             row.payload = {**row.payload, "execution_revision": node.execution_revision}
             result.append({"task_type": PROTOCOL, "judge_job_id": row.task_id, "lease_token": row.lease_token,
+                           **bundle_profile("editor-renderer-v2" if row.payload["runtime"] == "renderer" else "editor-runtime-v2"),
                            "submission": {"submission_id": row.task_id, "submission_kind": "editor_execution"},
                            "input_url": object_storage.internal_presigned_get_url(row.input_key),
                            "input_sha256": row.payload["input_sha256"], "runtime": row.payload["runtime"]})
@@ -185,6 +193,7 @@ def update(task_id, node_secret, lease_token, *, result=None, error=None, sessio
         node = db.get(JudgeNodeRow, row.assigned_node_id) if row.assigned_node_id else None
         if not valid_node_credential(node, node_secret):
             raise ValueError("node secret invalid")
+        assert_assignment_profile(row.payload)
         if not row.lease_token or not hmac.compare_digest(row.lease_token.encode(), lease_token.encode()):
             raise ValueError("lease mismatch")
         if row.status in {"completed", "failed"}:

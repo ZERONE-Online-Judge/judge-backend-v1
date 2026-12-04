@@ -2,21 +2,21 @@
 from pydantic import BaseModel, Field, field_validator
 from app.services.errors import AppError
 
-DEFAULT_LANGUAGES = ("cpp17", "python311", "java8", "c99", "pypy3", "kotlin")
-LANGUAGES = (*DEFAULT_LANGUAGES, "python313")
-NEW_LANGUAGES = {"python311", "pypy3", "kotlin"}
-RUNTIME_CAPABILITY = "judge-zoj-runtime-v1"
+from app.judge_catalog import (ACTIVE_LANGUAGES, CATALOG_CAPABILITY, canonical_language)
+from typing import Literal
 
-
-def canonical_language(language):
-    # Configuration migrates the previous default without changing saved submissions.
-    return "python311" if language == "python313" else language
+DEFAULT_LANGUAGES = LANGUAGES = ACTIVE_LANGUAGES
+JudgeLanguage = Literal[tuple(ACTIVE_LANGUAGES)]
+NEW_LANGUAGES = set(ACTIVE_LANGUAGES)
+RUNTIME_CAPABILITY = CATALOG_CAPABILITY
 
 
 def validate_languages(value):
+    if isinstance(value, list):
+        value = [canonical_language(item) for item in value]
     if not isinstance(value, list) or not value or len(value) > len(LANGUAGES) or any(item not in LANGUAGES for item in value) or len(set(value)) != len(value):
         raise ValueError("제출 가능한 언어를 중복 없이 한 개 이상 선택하세요.")
-    return list(dict.fromkeys(canonical_language(item) for item in value))
+    return list(dict.fromkeys(value))
 
 
 class ProgrammingLanguages(BaseModel):
@@ -48,5 +48,5 @@ def require_allowed(problem, language, contest_languages=None):
     if contest_languages is not None and language not in contest_languages:
         raise AppError(422, "contest_language_not_allowed", "이 대회에서 허용하지 않는 제출 언어입니다.")
     problem_languages = problem.allowed_languages
-    if language not in problem_languages and not (language == "python311" and "python313" in problem_languages):
+    if language not in problem_languages:
         raise AppError(422, "language_not_allowed", "이 문제에서 허용하지 않는 제출 언어입니다.")

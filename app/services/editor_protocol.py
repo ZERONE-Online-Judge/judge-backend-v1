@@ -7,6 +7,9 @@ import math
 import re
 import stat
 import zipfile
+from app.judge_catalog import (PROFILES, CATALOG_ID, CATALOG_DIGEST, bundle_profile,
+    runtime_profile_id, assert_assignment_profile, profile_for_language)
+from pathlib import Path
 
 PROTOCOL = "editor-execute-v1"
 FORMAT = "zoj-editor-execute-v1"
@@ -14,6 +17,28 @@ MAX_FILES_BYTES = 512 * 1024**2
 MAX_WIRE_BYTES = 768 * 1024**2
 KINDS = {"prepare", "verify", "validator-tests", "checker-tests", "stress", "package", "render"}
 STATUSES = {"ok", "time-limit", "memory-limit", "wall-limit", "output-limit"}
+
+
+MAX_COMPILER_FILE_BYTES = 32*1024**2
+MAX_COMPILER_DIRECTORY_BYTES = 128*1024**2
+
+def compiler_artifact_allowed(language, name):
+    profile = profile_for_language(language)
+    path = Path(name)
+    if path.is_absolute() or any(p in {"", ".", ".."} for p in name.split("/")):
+        return False
+    kind = profile["artifact"]
+    if kind == "executable": return name == "program"
+    if kind == "classes": return name.endswith(".class")
+    if kind == "jar": return name == "program.jar"
+    if kind == "javascript": return name.endswith(".js")
+    if kind == "directory":
+        return name.startswith("published/") and (path.name in {"Main", "createdump"} or path.suffix in {".dll", ".so", ".json", ".dat", ".pdb", ".txt"} or ".so." in path.name)
+    return False
+
+
+def compiler_artifact_budget(language):
+    return MAX_COMPILER_DIRECTORY_BYTES if profile_for_language(language)["artifact"] == "directory" else MAX_COMPILER_FILE_BYTES
 
 
 def path(value):
@@ -40,16 +65,30 @@ def command(value):
 
 def config(value):
     required = {"command", "cpu_ms", "memory_mb", "output_bytes", "wall_seconds", "output_file", "compile_language", "export_files"}
-    optional = {"interactive", "interactor_command"}
+    optional = {"interactive", "interactor_command", "environment", "language_profile_id", "interactor_profile_id"}
     if not isinstance(value, dict) or not required <= value.keys() or value.keys() - required - optional:
         raise ValueError("Invalid execution configuration")
     command(value["command"])
-    number(value["cpu_ms"], 1, 60000, True)
+    number(value["cpu_ms"], 1, 120000 if value["compile_language"] is not None else 60000, True)
     number(value["memory_mb"], 4, 4096, True)
     number(value["output_bytes"], 1, MAX_FILES_BYTES, True)
     number(value["wall_seconds"], 0.01, 600)
-    if value["compile_language"] not in {None, "cpp17", "cpp20", "c17", "c99", "java17", "java8", "python3", "pypy3", "kotlin"}:
+    if value["compile_language"] is not None and value["compile_language"] not in PROFILES:
         raise ValueError("Invalid compiler language")
+    profiles = {profile["profile_id"] for profile in PROFILES.values()}
+    for name in ("language_profile_id", "interactor_profile_id"):
+        if name in value and value[name] not in profiles:
+            raise ValueError("runtime_profile_mismatch")
+    if value["compile_language"] is not None and value.get("language_profile_id") != runtime_profile_id(value["compile_language"]):
+        raise ValueError("runtime_profile_mismatch")
+    if "environment" in value:
+        allowed_env = {"PATH", "LANG", "HOME", "TMPDIR", "JAVA_HOME", "DOTNET_ROOT", "DOTNET_CLI_TELEMETRY_OPTOUT",
+                       "DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "DOTNET_NOLOGO", "NUGET_PACKAGES", "GOPROXY", "GOSUMDB",
+                       "GOTOOLCHAIN", "GO111MODULE", "GOCACHE", "GOTMPDIR", "GOCACHEPROG",
+                       "DOTNET_HOST_PATH", "UseSharedCompilation", "DOTNET_EnableDiagnostics"}
+        env = value["environment"]
+        if not isinstance(env, dict) or env.keys() - allowed_env or any(not isinstance(v, str) or len(v)>8192 or "\x00" in v for v in env.values()):
+            raise ValueError("Invalid runtime environment")
     if value["output_file"] != "stdout":
         path(value["output_file"])
     if not isinstance(value["export_files"], list) or len(value["export_files"]) > 10:
@@ -75,10 +114,13 @@ def encoded(value, limit):
 
 
 def validate_payload(value):
-    if not isinstance(value, dict) or set(value) != {"format", "operation_id", "job_kind", "runtime", "config", "files"}:
+    if not isinstance(value, dict) or set(value) != {"format", "operation_id", "job_kind", "runtime", "config", "files", "catalog_id", "catalog_digest", "runtime_profile_id"}:
         raise ValueError("Invalid execution payload")
     if value["format"] != FORMAT or not re.fullmatch(r"[a-f0-9]{32}", value["operation_id"]) or value["job_kind"] not in KINDS or value["runtime"] not in {"runtime", "renderer"}:
         raise ValueError("Unsupported execution request")
+    assert_assignment_profile(value)
+    if value["runtime_profile_id"] != bundle_profile("editor-" + value["runtime"] + "-v2")["runtime_profile_id"]:
+        raise ValueError("runtime_profile_mismatch")
     config(value["config"])
     files = value["files"]
     if not isinstance(files, dict) or not 1 <= len(files) <= 2000:
@@ -162,10 +204,10 @@ def validate_result(value, limits):
     language = limits["compile_language"]
     for name, content in artifacts.items():
         path(name)
-        compiler_artifact = language in {"cpp17", "cpp20", "c17", "c99"} and name == "program" or language in {"java17", "java8"} and name.endswith(".class") or language == "kotlin" and name == "program.jar"
+        compiler_artifact = language is not None and compiler_artifact_allowed(language, name)
         if not compiler_artifact and name not in limits["export_files"]:
             raise ValueError("Unexpected execution artifact")
         total += len(encoded(content, 32 * 1024**2))
-        if total > 32 * 1024**2:
+        if total > (compiler_artifact_budget(language) if language is not None else 32*1024**2):
             raise ValueError("Artifacts exceed limit")
     return value

@@ -1,3 +1,7 @@
+from app.judge_catalog import assignment_profile
+from app.checker_profiles import checker_metadata
+from app.submission_catalog import metadata as language_metadata, require_current as require_current_catalog, current as current_catalog
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
 from datetime import datetime, timedelta, timezone
 from copy import deepcopy
 import base64
@@ -431,6 +435,7 @@ def _submission(row: SubmissionRow, include_source: bool = True, *, staff_titles
         submitted_by_title=(staff_titles or {}).get((row.contest_id, (row.submitted_by_email or "").lower())),
         submitted_by_email=row.submitted_by_email,
         language=row.language,
+        **language_metadata(row),
         source_code=row.source_code if include_source else "",
         scoring_mode=row.scoring_mode or "icpc",
         score=row.score, max_score=row.max_score, subtask_results=deepcopy(row.subtask_results or []),
@@ -953,6 +958,8 @@ class DbStore:
                     SubmissionRow.submitted_by_name,
                     SubmissionRow.submitted_by_email,
                     SubmissionRow.language,
+                    SubmissionRow.language_catalog,
+                    SubmissionRow.language_catalog_digest,
                     SubmissionRow.status,
                     SubmissionRow.submitted_at,
                     SubmissionRow.status_updated_at,
@@ -1516,6 +1523,8 @@ class DbStore:
                     SubmissionRow.submitted_by_name,
                     SubmissionRow.submitted_by_email,
                     SubmissionRow.language,
+                    SubmissionRow.language_catalog,
+                    SubmissionRow.language_catalog_digest,
                     SubmissionRow.status,
                     SubmissionRow.submitted_at,
                     SubmissionRow.status_updated_at,
@@ -4782,6 +4791,7 @@ class DbStore:
             ).with_for_update())
             if not submission:
                 raise AppError(404, "not_found", "제출을 찾을 수 없습니다.")
+            require_current_catalog(submission)
             if rejudging.active_for_submission(db, submission_id):
                 raise AppError(409, "rejudging_conflict", "진행 중인 재채점 작업을 먼저 반영하거나 취소해 주세요.")
             from app.orm_models import VerificationTrialRow
@@ -4839,6 +4849,7 @@ class DbStore:
         with self._session() as db:
             contest, problem = _submission_context(db, contest_id, problem_id)
             require_active_testcases(db, problem_id)
+            require_allowed(problem, language, contest.allowed_languages)
             submission = SubmissionRow(
                 scoring_mode=contest.scoring_mode or "icpc",
                 contest_id=contest_id,
@@ -6264,6 +6275,7 @@ class DbStore:
                     .outerjoin(ContestRow, ContestRow.contest_id == JudgeJobRow.contest_id)
                     .where(or_(ContestRow.scoring_mode != "ioi", ContestRow.scoring_mode.is_(None)) if scoring.CAPABILITY not in (node.execution_capabilities or []) else True)
                     .where(JudgeJobRow.status == JudgeJobStatus.PENDING.value)
+                    .where(SubmissionRow.language_catalog == CATALOG_ID, SubmissionRow.language_catalog_digest == CATALOG_DIGEST)
                     .where(JudgeJobRow.judge_job_id.not_in(scanned_ids))
                     .where(~full_verification if verification_execution.CAPABILITY not in (node.execution_capabilities or []) else True)
                     .where(SubmissionRow.language.in_(LANGUAGES if RUNTIME_CAPABILITY in (node.execution_capabilities or []) else [lang for lang in LANGUAGES if lang not in NEW_LANGUAGES]))
@@ -6380,6 +6392,7 @@ class DbStore:
                             {
                                 **_asset(asset).model_dump(mode="json"),
                                 "role": role,
+                                **(checker_metadata(asset.original_filename, asset.source_language) if role == "checker" else {}),
                                 **({} if core_references else {"url": object_storage.internal_presigned_get_url(asset.storage_key)}),
                             }
                             for role, asset in package_role_assets
@@ -6421,6 +6434,7 @@ class DbStore:
                                 **_job(row).model_dump(mode="json"),
                                 "lease_token": row.lease_token,
                                 "scoring_mode": scoring_mode,
+                                **assignment_profile(submission.language),
                                 "submission": _submission(submission).model_dump(mode="json"),
                                 "problem": _problem(problem).model_dump(mode="json") if problem else None,
                                 "testcase_set": _testcase_set(active_set).model_dump(mode="json") if active_set else None,
@@ -6719,6 +6733,11 @@ class DbStore:
         for row in rows:
             if not row.leased_at or _aware(row.leased_at) >= expired_before:
                 continue
+            submission = db.get(SubmissionRow, row.submission_id)
+            if not current_catalog(submission):
+                row.status = JudgeJobStatus.FAILED.value
+                row.lease_token = None
+                continue
             row.status = JudgeJobStatus.PENDING.value
             row.assigned_node_id = None
             row.lease_token = None
@@ -6756,6 +6775,7 @@ class DbStore:
             or _aware(job.leased_at) <= cutoff
         ):
             raise ValueError("lease mismatch")
+        require_current_catalog(db.get(SubmissionRow, job.submission_id))
         return job
 
     def update_judge_progress(
@@ -6851,6 +6871,8 @@ class DbStore:
         with self._session() as db:
             from app.services import verification_execution
             candidate = db.scalar(select(JudgeJobRow).where(JudgeJobRow.judge_job_id == job_id).with_for_update())
+            if candidate:
+                require_current_catalog(db.get(SubmissionRow, candidate.submission_id))
             execution = db.get(verification_execution.Execution, candidate.submission_id) if candidate else None
             finished_rejudge = rejudging.item_for_job(db, candidate.judge_job_id) if candidate else None
             if candidate and candidate.status == JudgeJobStatus.SUCCEEDED.value and finished_rejudge:

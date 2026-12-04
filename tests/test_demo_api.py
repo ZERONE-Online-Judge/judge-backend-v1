@@ -1,3 +1,4 @@
+from app.judge_catalog import CATALOG_CAPABILITY
 import os
 import base64
 import hashlib
@@ -45,7 +46,7 @@ def patch_with_change_notice(path, **kwargs):
 
 
 def register_judge_node(*, json):
-    json = {"execution_capabilities": ["judge-zoj-runtime-v1"], "execution_revision": "runtime-v1", **json}
+    json = {"execution_capabilities": ["judge-zoj-runtime-v1", CATALOG_CAPABILITY], "execution_revision": "runtime-v1", **json}
     # Provision through the administrator path before testing agent reconnect.
     if not any(n.node_name == json["node_name"] for n in store.judge_nodes.values()):
         store.provision_node(json["node_name"], json["node_secret"], json.get("total_slots", 10))

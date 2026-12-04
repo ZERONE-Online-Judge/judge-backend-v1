@@ -1,6 +1,8 @@
-"""Portable problem archives. Only data is imported; no archived code is executed."""
 from __future__ import annotations
-from pydantic import model_serializer
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
+from app.checker_profiles import checker_metadata
+"""Portable problem archives. Only data is imported; no archived code is executed."""
+from pydantic import model_serializer, model_validator
 
 import hashlib
 import json
@@ -20,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, f
 from app import scoring
 from app.problem_languages import ProblemStatements, validate_statement_fields
 from app.problem_codes import normalize_problem_code
-from app.judge_languages import LANGUAGES, ProgrammingLanguages
+from app.judge_languages import LANGUAGES, ProgrammingLanguages, JudgeLanguage
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -67,6 +69,8 @@ class ResourceLimit(ArchiveModel):
 
 
 class ArchiveProblem(ProblemStatements, ProgrammingLanguages, ArchiveModel):
+    catalog_id: Literal[CATALOG_ID] | None = None
+    catalog_digest: Literal[CATALOG_DIGEST] | None = None
     problem_code: str = Field(min_length=1, max_length=16)
     title: str = Field(min_length=1, max_length=255)
     statement: str = Field(max_length=4 * 1024 * 1024)
@@ -74,7 +78,7 @@ class ArchiveProblem(ProblemStatements, ProgrammingLanguages, ArchiveModel):
     # Include Editor base limits without rejecting older 100ms packages.
     time_limit_ms: StrictInt = Field(ge=100, le=15000)
     memory_limit_mb: StrictInt = Field(ge=4, le=1024)
-    language_resource_limits: dict[str, ResourceLimit] = Field(default_factory=dict, max_length=7)
+    language_resource_limits: dict[str, ResourceLimit] = Field(default_factory=dict, max_length=len(LANGUAGES))
     display_order: StrictInt = Field(ge=1, le=1_000_000)
 
     @field_validator('language_resource_limits')
@@ -82,8 +86,6 @@ class ArchiveProblem(ProblemStatements, ProgrammingLanguages, ArchiveModel):
     def known_languages(cls, value):
         if set(value) - set(LANGUAGES):
             raise ValueError('Unknown language')
-        if 'python313' in value and 'python311' not in value:
-            value = {**value, 'python311': value['python313']}
         return value
 
 
@@ -99,9 +101,19 @@ class ArchiveAsset(ArchiveModel):
     original_filename: str = Field(min_length=1, max_length=255)
     mime_type: str = Field(min_length=1, max_length=120)
     category: str = Field(max_length=80)
-    source_language: Literal['c99', 'cpp17', 'python311', 'python313', 'java8', 'pypy3', 'kotlin'] | None = None
+    source_language: JudgeLanguage | None = None
+    runtime_profile_id: str | None = None
     asset_status: str = Field(default='active', min_length=1, max_length=32)
     created_at: str = Field(max_length=40)
+
+    @model_validator(mode="after")
+    def checker_profile(self):
+        if self.category == "package-files/checker":
+            profile = checker_metadata(self.original_filename, self.source_language)
+            if self.runtime_profile_id is not None and self.runtime_profile_id != profile["runtime_profile_id"]:
+                raise ValueError("runtime_profile_mismatch")
+            self.source_language, self.runtime_profile_id = profile["source_language"], profile["runtime_profile_id"]
+        return self
 
     @field_validator('original_filename')
     @classmethod
@@ -342,7 +354,8 @@ def export_archive(contest_id: str, problem_id: str, *, session=None):
             sets = db.scalars(select(TestcaseSetRow).where(TestcaseSetRow.problem_id == problem_id).order_by(TestcaseSetRow.version)).all()
             ids = {asset.asset_id: f'asset-{index}' for index, asset in enumerate(assets, 1)}
             storage_ids = {asset.storage_key: ids[asset.asset_id] for asset in assets}
-            metadata = {field: getattr(problem, field) for field in ArchiveProblem.model_fields}
+            metadata = {field: getattr(problem, field, None) for field in ArchiveProblem.model_fields}
+            metadata.update(catalog_id=CATALOG_ID, catalog_digest=CATALOG_DIGEST)
             rewrite_problem_documents(metadata, ids, storage_ids)
             metadata['language_resource_limits'] = metadata['language_resource_limits'] or {}
             data = {'format': 'zoj-problem', 'version': 1, 'problem': metadata, 'assets': [], 'testcase_sets': [], 'files': []}
@@ -486,7 +499,7 @@ def import_archive(source, contest_id: str, division_id: str, problem_code: str,
             else:
                 pid = str(uuid4())
             asset_ids = {item.id: str(uuid4()) for item in manifest.assets}
-            payload = manifest.problem.model_dump()
+            payload = manifest.problem.model_dump(exclude={"catalog_id", "catalog_digest"})
             payload.update(problem_id=pid, contest_id=contest_id, division_id=division_id, problem_code=code,
                            display_order=display_order or ((db.scalar(select(func.max(ProblemRow.display_order)).where(ProblemRow.contest_id == contest_id, ProblemRow.division_id == division_id)) or 0) + 1))
             rewrite_problem_documents(payload, asset_ids)

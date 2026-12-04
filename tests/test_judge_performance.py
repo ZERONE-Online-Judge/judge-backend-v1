@@ -104,19 +104,9 @@ def test_registered_tools_expose_context_without_changing_problem_limits(agent_c
     assert result["active_submission_slots"] == 0
     assert result["performance_reference"]["environment"]["vm"]["planned_count"] == 12
     assert result["performance_evidence_file"] == "judge-performance"
-    estimate = agent.handle_tool(
-        row,
-        context_data,
-        state,
-        call(
-            "estimate_runtime",
-            language="cpp17",
-            complexity="quadratic",
-            n=10000,
-            work_per_step=1,
-        ),
-    )
-    assert estimate["planning_budget_ms"] == estimate["reference_runtime_ms"]["max"] * 2
+    with pytest.raises(caps.ToolError, match="현재 언어 버전의 성능 실측이 없습니다"):
+        agent.handle_tool(row, context_data, state, call(
+            "estimate_runtime",language="cpp17",complexity="quadratic",n=10000,work_per_step=1))
     assert context_data["problem"] == original_problem
     for mode in ({}, {"task_goal": "TLE를 검증해줘"}):
         assert "estimate_runtime" in {t["name"] for t in agent.tools_for(mode)}
@@ -127,7 +117,7 @@ def test_registered_tools_expose_context_without_changing_problem_limits(agent_c
     assert "benchmark" in json.loads(files["judge-performance"]["text"])
 
 
-def test_current_calibration_covers_all_active_tool_languages():
+def test_historical_calibration_keeps_its_original_runtime_languages():
     raw = json.loads((performance.DATA / "judge_tle_benchmark.json").read_text())
     active = performance.reference()["environment"]["runtime_verification"]["active_languages"]
     for language in active:

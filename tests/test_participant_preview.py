@@ -1,3 +1,4 @@
+from app.judge_catalog import CATALOG_CAPABILITY
 """Exercise the real participant routes with an isolated pre-contest identity."""
 import os
 from datetime import timedelta
@@ -170,7 +171,7 @@ def test_preview_assets_hide_editorials_and_judge_files(preview):
     for category in ["assets", "editorial-assets", "package-files/checker", "support/checker"]:
         key = f"contests/{cid}/problems/{pid}/{category}/image.png"
         object_storage.write_bytes(key, b"private" if category != "assets" else b"visible")
-        store.create_problem_asset(cid, pid, "image.png", key, "image/png", 7, "a" * 64)
+        store.create_problem_asset(cid, pid, "checker.cpp" if category == "package-files/checker" else "image.png", key, "image/png", 7, "a" * 64)
     token = headers(c["sessions"][0])
     details = client.get(c["base"] + f"/problems/{pid}", headers=token).json()["data"]
     assert details["statement"] == "Visible statement"
@@ -196,6 +197,7 @@ def test_preview_submission_runs_real_judge_without_official_submission_or_score
     assert saved.submission_kind == "participant_preview"
     assert saved.participant_team_id is None and saved.team_member_id is None
     node = store.provision_node(f"preview-test-{uuid4().hex}", "demo", 100, "test")
+    store.register_node(node.node_name,"demo",100,"test",[CATALOG_CAPABILITY],"current")
     jobs = store.claim_jobs(node.judge_node_id, "demo", 100)
     job = next(job for job in jobs if job["submission_id"] == sid)
     result = client.post(f"/api/internal/judge/jobs/{job['judge_job_id']}/result", json={"node_secret": "demo", "lease_token": job["lease_token"], "final_status": "accepted", "judge_message": "SECRET JUDGE DATA"})

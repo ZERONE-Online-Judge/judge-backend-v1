@@ -1,3 +1,4 @@
+from app.judge_catalog import CATALOG_CAPABILITY
 """Official IOI fixed-score accumulation, immutable evidence and freeze boundaries."""
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
@@ -105,7 +106,7 @@ def context(ioi_database, tmp_path, monkeypatch):
                 participant_team_id=team.participant_team_id, role="leader", name=f"참가자{index}", email=f"team{index}@example.com"))
         db.commit()
     node = store.provision_node("subtask-agent", SECRET, 8)
-    store.register_node(node.node_name, SECRET, 8, "test", [scoring.CAPABILITY, "judge-zoj-runtime-v1"], "test")
+    store.register_node(node.node_name, SECRET, 8, "test", [scoring.CAPABILITY, "judge-zoj-runtime-v1", CATALOG_CAPABILITY], "test")
     yield SimpleNamespace(cid=contest.contest_id, did=division.division_id, pid=problem.problem_id,
         setid=active.testcase_set_id, sessions=sessions, node=node)
 
@@ -212,10 +213,10 @@ def test_progress_evidence_cannot_change_or_forge_prior_observation(context):
 def test_old_agents_never_receive_ioi_work(context):
     c = context
     sid, _ = create(c, claim=False)
-    store.register_node(c.node.node_name, SECRET, 8, "legacy", ["judge-zoj-runtime-v1"], "old")
+    store.register_node(c.node.node_name, SECRET, 8, "legacy", ["judge-zoj-runtime-v1", CATALOG_CAPABILITY], "old")
     assert store.claim_jobs(c.node.judge_node_id, SECRET, 8) == []
     assert store.get_submission(sid).status == "waiting"
-    store.register_node(c.node.node_name, SECRET, 8, "new", [scoring.CAPABILITY, "judge-zoj-runtime-v1"], "new")
+    store.register_node(c.node.node_name, SECRET, 8, "new", [scoring.CAPABILITY, "judge-zoj-runtime-v1", CATALOG_CAPABILITY], "new")
     assert len(store.claim_jobs(c.node.judge_node_id, SECRET, 8)) == 1
 
 
@@ -403,7 +404,7 @@ def test_ioi_registered_operator_full_verification_preserves_all_evidence(contex
         verification_execution.attach(db, db.get(SubmissionRow, submission.submission_id))
         db.commit()
     store.register_node(c.node.node_name, SECRET, 8, "new", [scoring.CAPABILITY,
-        verification_execution.CAPABILITY, "judge-zoj-runtime-v1"], "new")
+        verification_execution.CAPABILITY, "judge-zoj-runtime-v1", CATALOG_CAPABILITY], "new")
     claimed = store.claim_jobs(c.node.judge_node_id, SECRET, 8)[0]
     assert claimed["scoring_mode"] == "ioi" and claimed["collect_all_results"]
     store.update_judge_progress(claimed["judge_job_id"], SECRET, claimed["lease_token"], SubmissionStatus.JUDGING, 1, 2,

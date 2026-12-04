@@ -1,3 +1,4 @@
+from app.judge_catalog import CATALOG_CAPABILITY
 from datetime import timedelta
 
 import pytest
@@ -39,7 +40,7 @@ def leased(database):
             division_id="division", status="running", queue_position=1,
             assigned_node_id=node.judge_node_id, lease_token="original-lease", leased_at=now_utc()))
         db.commit()
-    store.register_node(node.node_name, SECRET, 2, "0.3.0", ["judge-zoj-runtime-v1"], "runtime-v1")
+    store.register_node(node.node_name, SECRET, 2, "0.3.0", ["judge-zoj-runtime-v1", CATALOG_CAPABILITY], "runtime-v1")
     return node
 
 
@@ -169,3 +170,36 @@ def test_duplicate_provision_does_not_replace_an_existing_credential(database, l
     with pytest.raises(ValueError, match="already provisioned"):
         store.provision_node(leased.node_name, "replacement", 1)
     assert store.verify_node_secret(leased.judge_node_id, SECRET)
+
+
+@pytest.mark.parametrize('action',['revoke','rotate'])
+def test_credential_changes_release_legacy_jobs_without_mutating_receipts(database,leased,action):
+    from app.catalog_migration import migrate
+    with database() as db:
+        db.add(SubmissionRow(submission_id='legacy',contest_id='contest',division_id='division',
+            problem_id='problem',language='python313',source_code='print("original")',
+            language_catalog='legacy-v1',language_catalog_digest=None,status='judging',
+            judge_message='Preserve the original receipt',progress_current=1,progress_total=3))
+        db.add(JudgeJobRow(judge_job_id='legacy-job',submission_id='legacy',contest_id='contest',
+            division_id='division',status='running',queue_position=2,
+            assigned_node_id=leased.judge_node_id,lease_token='legacy-lease',leased_at=now_utc()))
+        db.commit()
+        original={column.name:getattr(db.get(SubmissionRow,'legacy'),column.name)
+                  for column in SubmissionRow.__table__.columns}
+    with database.kw['bind'].begin() as connection:
+        migrate(connection)
+    replacement='replacement-agent-secret-with-32-chars'
+    kwargs={'enabled':False} if action=='revoke' else {'secret':replacement}
+    judge_nodes.update_credential(leased.node_name,**kwargs)
+    with database() as db:
+        saved={column.name:getattr(db.get(SubmissionRow,'legacy'),column.name)
+               for column in SubmissionRow.__table__.columns}
+        assert saved==original
+        legacy=db.get(JudgeJobRow,'legacy-job')
+        assert legacy.status=='failed'
+        assert legacy.assigned_node_id is None and legacy.lease_token is None and legacy.leased_at is None
+        assert db.get(JudgeJobRow,'job').status=='pending'
+        assert db.get(SubmissionRow,'submission').status=='waiting'
+    if action=='rotate':
+        assert store.verify_node_secret(leased.judge_node_id,replacement)
+        assert not store.verify_node_secret(leased.judge_node_id,SECRET)

@@ -16,6 +16,7 @@ from app.services.editor_protocol import FORMAT, PROTOCOL, KINDS, pack, validate
 from app.services.store import store
 from app.routers import admin
 from app.settings import settings
+from app.judge_catalog import CATALOG_CAPABILITY, bundle_profile
 from app.services.errors import AppError
 from app.services.storage import object_storage
 
@@ -28,7 +29,7 @@ def execution_db(database, monkeypatch):
 
 
 def payload(kind='prepare'):
-    return {'format': FORMAT, 'operation_id': uuid4().hex, 'job_kind': kind, 'runtime': 'runtime',
+    return {**bundle_profile(), 'format': FORMAT, 'operation_id': uuid4().hex, 'job_kind': kind, 'runtime': 'runtime',
             'config': {'command': ['python3', 'sum.py'], 'cpu_ms': 1000, 'memory_mb': 64, 'output_bytes': 1024,
                        'wall_seconds': 8, 'output_file': 'stdout', 'compile_language': None, 'export_files': []},
             'files': {'.input': {'base64': base64.b64encode(b'1 2\n').decode(), 'executable': False},
@@ -101,7 +102,7 @@ def test_tool_cancellation_during_upload_cannot_be_undone(execution_db, monkeypa
 
 def ready_node(slots=2, modern=True):
     row = store.provision_node('tool-node', SECRET, slots)
-    store.register_node(row.node_name, SECRET, slots, '0.3.0', [PROTOCOL, *(['editor-zoj-runtime-v1'] if modern else [])], 'runtime-digest')
+    store.register_node(row.node_name, SECRET, slots, '0.3.0', [PROTOCOL, CATALOG_CAPABILITY, *(['editor-zoj-runtime-v1'] if modern else [])], 'runtime-digest')
     return row.judge_node_id
 
 
@@ -264,6 +265,47 @@ def test_output_artifacts_and_nonfinite_metrics_are_validated():
     with pytest.raises(ValueError):validate_result(value,limits)
 
 
+def test_catalog_identity_and_bundle_role_are_required_for_opaque_requests():
+    from app.judge_catalog import CATALOG_DIGEST
+    for key in ('catalog_id','catalog_digest','runtime_profile_id'):
+        value=payload();value.pop(key)
+        with pytest.raises(ValueError):pack(value)
+    value=payload();value['catalog_digest']='0'*64
+    assert value['catalog_digest'] != CATALOG_DIGEST
+    with pytest.raises(ValueError):pack(value)
+    value=payload();value['runtime']='renderer'
+    with pytest.raises(ValueError):pack(value)
+
+
+@pytest.mark.parametrize('key,value',[('GOCACHEPROG','/opt/zoj/go-cacheprog'),
+                                   ('DOTNET_HOST_PATH','/opt/zoj/dotnet'),
+                                   ('UseSharedCompilation','false'),
+                                   ('DOTNET_EnableDiagnostics','0')])
+def test_pinned_compiler_environment_roundtrips_without_opening_unknown_variables(key,value):
+    from app.services.editor_protocol import unpack
+    request=payload();request['config']['environment']={key:value}
+    assert unpack(pack(request))==request
+    request['config']['environment']['UNREVIEWED_RUNTIME_OPTION']='1'
+    with pytest.raises(ValueError):pack(request)
+
+
+def test_current_payload_reaches_only_an_exact_catalog_agent(execution_db):
+    value=payload(); task=enqueue(value).json()['data']['id']
+    n=ready_node()
+    with execution_db() as db:
+        row=db.get(JudgeNodeRow,n)
+        row.execution_capabilities=[PROTOCOL,'editor-zoj-runtime-v1']
+        db.commit()
+    assert execution.claim_jobs(n,SECRET,1)==[]
+    with execution_db() as db:
+        row=db.get(JudgeNodeRow,n)
+        row.execution_capabilities=[*row.execution_capabilities,CATALOG_CAPABILITY]
+        db.commit()
+    claimed=execution.claim_jobs(n,SECRET,1)[0]
+    assert claimed['judge_job_id']==task
+    assert {key:claimed[key] for key in bundle_profile()}==bundle_profile()
+
+
 def test_revocation_immediately_releases_editor_leases(execution_db, monkeypatch):
     from app.tools import judge_nodes
     monkeypatch.setattr(judge_nodes, 'SessionLocal', execution_db)
@@ -350,7 +392,7 @@ def test_nonascii_forged_tool_lease_is_rejected_without_server_error(execution_d
 def test_unicode_node_secret_uses_an_encoded_header(execution_db):
     secret='비밀'*16
     row=store.provision_node('unicode-node',secret,1)
-    store.register_node(row.node_name,secret,1,'0.3.0',[PROTOCOL,'editor-zoj-runtime-v1'],'runtime')
+    store.register_node(row.node_name,secret,1,'0.3.0',[PROTOCOL,'editor-zoj-runtime-v1',CATALOG_CAPABILITY],'runtime')
     enqueue()
     jobs=client.post(f'/api/internal/judge/nodes/{row.judge_node_id}/assignments:claim',json={'node_secret':secret,'max_count':1}).json()['data']['jobs']
     result={'status':'ok','exit_code':0,'cpu_ms':1,'wall_ms':1,'memory_kb':1,'stderr':'','output_base64':'','artifacts':{}}
@@ -375,6 +417,6 @@ def test_new_language_tools_wait_for_updated_runtime(execution_db,command):
     assert execution.claim_jobs(n,SECRET,1)==[]
     with execution_db() as db:
         row=db.get(JudgeNodeRow,n)
-        row.execution_capabilities=[PROTOCOL,'editor-zoj-runtime-v1']
+        row.execution_capabilities=[PROTOCOL,'editor-zoj-runtime-v1',CATALOG_CAPABILITY]
         db.commit()
     assert execution.claim_jobs(n,SECRET,1)[0]['judge_job_id']==task['id']

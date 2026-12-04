@@ -34,8 +34,9 @@ def safe_path(name):
 
 def child_limits():
     resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (8 * 1024 * 1024, 8 * 1024 * 1024))
-    resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (128 * 1024 * 1024, 128 * 1024 * 1024))
+    # SDK dependency graphs can open more than 128 files during compilation.
+    resource.setrlimit(resource.RLIMIT_NOFILE, (1024, 1024))
     resource.setrlimit(resource.RLIMIT_NPROC, (48, 48))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.setgroups([])
@@ -73,7 +74,17 @@ def main():
         ["/bin/sh", "-c", job["command"]],
         cwd=root,
         env={
-            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "PATH": "/opt/zoj/toolchains/node-v16.13.1/bin:/usr/local/bin:/usr/bin:/bin",
+            "JAVA_HOME": "/usr/local/lib/zoj-jdk",
+            "DOTNET_ROOT": "/opt/zoj/toolchains/dotnet-6.0.101",
+            "NUGET_PACKAGES": "/opt/zoj/toolchains/nuget-packages",
+            "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+            "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1",
+            "UseSharedCompilation": "false",
+            "DOTNET_HOST_PATH": "/opt/zoj/toolchains/dotnet-6.0.101/dotnet",
+            "DOTNET_EnableDiagnostics": "0",
+            "GOPROXY": "off", "GOSUMDB": "off", "GOTOOLCHAIN": "local",
+            "GOCACHE": "/workspace/.go-cache",
             "HOME": "/workspace",
             "LANG": "C.UTF-8",
             "TMPDIR": "/tmp",

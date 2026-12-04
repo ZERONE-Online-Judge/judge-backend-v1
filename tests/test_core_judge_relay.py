@@ -1,3 +1,4 @@
+from app.judge_catalog import CATALOG_CAPABILITY
 """Contest owns its score and staged-rejudge state after Core execution."""
 
 import base64
@@ -206,7 +207,7 @@ def test_core_verification_evidence_follows_the_active_attempt(context, bridge, 
     relay.reconcile(node, SECRET, entry, client)
     job_id = entry.dispatch_id
     capability = "zoj-judge-full-v1" if scoring_mode == "icpc" else "zoj-judge-subtasks-v1"
-    assert fake.assignments[job_id]["required_capabilities"] == [capability]
+    assert fake.assignments[job_id]["required_capabilities"] == [CATALOG_CAPABILITY, capability]
     assert fake.assignments[job_id]["queue"] == "bulk"
     assert "warm_on_missing_bundle" not in fake.assignments[job_id]["assignment"]
     assert all(item["input_url"].startswith("artifact://") for item in fake.assignments[job_id]["assignment"]["testcases"])

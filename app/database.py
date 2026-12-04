@@ -178,6 +178,9 @@ def create_schema() -> None:
         connection.execute(text("CREATE INDEX IF NOT EXISTS idx_operational_audit_contest_created ON operational_audit_logs (contest_id, created_at DESC, operational_audit_log_id DESC)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS idx_operational_audit_actor_created ON operational_audit_logs (actor_email, created_at DESC, operational_audit_log_id DESC)"))
     if settings.database_url.startswith("sqlite"):
+        with engine.begin() as connection:
+            from app.catalog_migration import migrate as migrate_catalog
+            migrate_catalog(connection)
         inspector = inspect(engine)
         if "deleted_at" not in {column["name"] for column in inspector.get_columns("contests")}:
             with engine.begin() as connection:

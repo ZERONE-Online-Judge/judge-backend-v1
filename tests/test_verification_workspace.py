@@ -10,6 +10,7 @@ from pydantic import SecretStr
 from app.services import verification_workspace as workspace
 from app.services.verification_agent_tools import ToolError
 from app.settings import settings
+from app.judge_catalog import bundle_profile,CATALOG_DIGEST
 from playground import service
 
 
@@ -81,9 +82,11 @@ def test_execute_uses_only_private_service_and_preserves_files(monkeypatch):
     def post(url, **kwargs):
         requests.append((url, kwargs))
         assert "OPENAI" not in json.dumps(kwargs["json"])
+        assert kwargs["json"]["catalog_digest"] == CATALOG_DIGEST
         return httpx.Response(
             200,
             json={
+                **bundle_profile(),
                 "runtime": "gvisor",
                 "network": "disabled",
                 "files": {"answer.txt": base64.b64encode(b"5").decode()},
@@ -179,6 +182,7 @@ def test_registered_judge_files_are_readonly_in_tools_and_execution_results(
         return httpx.Response(
             200,
             json={
+                **bundle_profile(),
                 "runtime": "gvisor",
                 "network": "disabled",
                 "readonly_enforced": True,

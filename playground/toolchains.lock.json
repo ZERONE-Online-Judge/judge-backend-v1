@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "platform": "linux-x86_64",
+  "checked_at": "2026-12-05",
+  "artifacts": {
+    "gcc11": {
+      "url": "https://gcc.gnu.org/pub/gcc/releases/gcc-11.1.0/gcc-11.1.0.tar.xz",
+      "sha512": "fd6bba0f67ff48069d03073d1a9b5e896383b1cfc9dde008e868e60a9ec5014a837d56af0ecbf467b3fb9b37ec74a676e819a18b44393a0a3c4280175b5d7ad8",
+      "checksum_source": "https://gcc.gnu.org/pub/gcc/releases/gcc-11.1.0/sha512.sum"
+    },
+    "python313": {
+      "url": "https://www.python.org/ftp/python/3.13.1/Python-3.13.1.tar.xz",
+      "sha256": "9cf9427bee9e2242e3877dd0f6b641c1853ca461f39d6503ce260a59c80bf0d9",
+      "checksum_source": "https://www.python.org/ftp/python/3.13.1/Python-3.13.1.tar.xz.spdx.json"
+    },
+    "python314": {
+      "url": "https://www.python.org/ftp/python/3.14.10/Python-3.14.10.tar.xz",
+      "sha256": "de414a57119abef52784d8993e341d53aed635fc2b05c2607d9f98a2c5b72032",
+      "checksum_source": "https://www.python.org/ftp/python/3.14.10/Python-3.14.10.tar.xz.spdx.json"
+    },
+    "pypy3": {
+      "url": "https://downloads.python.org/pypy/pypy3.10-v7.3.17-linux64.tar.bz2",
+      "sha256": "fdcdb9b24f1a7726003586503fdeb264fd68fc37fbfcea022dcfe825a7fee18b",
+      "checksum_source": "https://www.pypy.org/checksums.html"
+    },
+    "jdk16": {
+      "url": "https://download.java.net/java/GA/jdk16.0.1/7147401fd7354114ac51ef3e1328291f/9/GPL/openjdk-16.0.1_linux-x64_bin.tar.gz",
+      "sha256": "b1198ffffb7d26a3fdedc0fa599f60a0d12aa60da1714b56c1defbce95d8b235",
+      "checksum_source": "https://download.java.net/java/GA/jdk16.0.1/7147401fd7354114ac51ef3e1328291f/9/GPL/openjdk-16.0.1_linux-x64_bin.tar.gz.sha256"
+    },
+    "jdk8": {
+      "url": "https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u472-b08/OpenJDK8U-jdk_x64_linux_hotspot_8u472b08.tar.gz",
+      "sha256": "5becaa4ac660e844c5a39e2ebc39ff5ac824c37ff1b625af8c8b111dc13c3592",
+      "checksum_source": "https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u472-b08/OpenJDK8U-jdk_x64_linux_hotspot_8u472b08.tar.gz.sha256.txt"
+    },
+    "java17": {
+      "url": "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk_x64_linux_hotspot_17.0.21.1_2.tar.gz",
+      "sha256": "0b0ac5eab6db6abaec68c9913bcddb31321e5da411c45073d520d9c125e6f7b4",
+      "checksum_source": "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk_x64_linux_hotspot_17.0.21.1_2.tar.gz.sha256.txt"
+    },
+    "java25": {
+      "url": "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz",
+      "sha256": "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0",
+      "checksum_source": "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz.sha256.txt"
+    },
+    "kotlin": {
+      "url": "https://github.com/JetBrains/kotlin/releases/download/v1.9.10/kotlin-compiler-1.9.10.zip",
+      "sha256": "7d74863deecf8e0f28ea54c3735feab003d0eac67e8d3a791254b16889c20342",
+      "checksum_source": "https://github.com/JetBrains/kotlin/releases/download/v1.9.10/kotlin-compiler-1.9.10.zip.sha256"
+    },
+    "kotlin24": {
+      "url": "https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip",
+      "sha256": "7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd",
+      "checksum_source": "https://api.github.com/repos/JetBrains/kotlin/releases/tags/v2.4.21"
+    },
+    "node": {
+      "url": "https://nodejs.org/dist/v16.13.1/node-v16.13.1-linux-x64.tar.xz",
+      "sha256": "a3721f87cecc0b52b0be8587c20776ac7305db413751db02c55aa2bffac15198",
+      "checksum_source": "https://nodejs.org/dist/v16.13.1/SHASUMS256.txt"
+    },
+    "typescript": {
+      "url": "https://registry.npmjs.org/typescript/-/typescript-4.2.4.tgz",
+      "sha512": "57e7af9581d99d091acfc4d106ec5303ddb26413e8b6be47f96850edb0f7859527771e6d18e6b57ee0a07928f1033335462379233bda7485d355e7eebb064246",
+      "checksum_source": "https://registry.npmjs.org/typescript/4.2.4"
+    },
+    "node-types": {
+      "url": "https://registry.npmjs.org/@types/node/-/node-14.14.41.tgz",
+      "sha512": "76e79129f6892f8453b526bb6d67932b533e547f869ecef7a02833bd87c7672c110a83d277c1245c12f4999f6e9cf4ef7819fe0fda616416b1bb3a708d6916d2",
+      "checksum_source": "https://registry.npmjs.org/@types/node/14.14.41"
+    },
+    "dotnet": {
+      "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/6.0.101/dotnet-sdk-6.0.101-linux-x64.tar.gz",
+      "sha512": "ca21345400bcaceadad6327345f5364e858059cfcbc1759f05d7df7701fec26f1ead297b6928afa01e46db6f84e50770c673146a10b9ff71e4c7f7bc76fbf709",
+      "checksum_source": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/6.0/releases.json"
+    },
+    "go": {
+      "url": "https://go.dev/dl/go1.25.1.linux-amd64.tar.gz",
+      "sha256": "7716a0d940a0f6ae8e1f3b3f4f36299dc53e31b16840dbd171254312c41ca12e",
+      "checksum_source": "https://go.dev/dl/?mode=json&include=all"
+    },
+    "rust": {
+      "url": "https://static.rust-lang.org/dist/rust-1.90.0-x86_64-unknown-linux-gnu.tar.xz",
+      "sha256": "bff8974f2d3ee6c0e6ac926b533f65bbdd3697d2c2b925bdae5f45b9eed10a67",
+      "checksum_source": "https://static.rust-lang.org/dist/rust-1.90.0-x86_64-unknown-linux-gnu.tar.xz.sha256"
+    },
+    "microsoft.netcore.app.runtime.linux-x64": {
+      "url": "https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.runtime.linux-x64/6.0.1/microsoft.netcore.app.runtime.linux-x64.6.0.1.nupkg",
+      "sha512": "01d0e6c885a357270dabb65878deed2c147841297d8688a543b7605f4704d2507c70f86f825a59a975ff7789a4b74677262947fc97a7a25f23556292266b50ef",
+      "checksum_source": "TLS download from official NuGet package endpoint; computed SHA512",
+      "size": 33060265
+    },
+    "microsoft.netcore.app.host.linux-x64": {
+      "url": "https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.host.linux-x64/6.0.1/microsoft.netcore.app.host.linux-x64.6.0.1.nupkg",
+      "sha512": "fcd1bedc12fa5f959931ce0fefc216399ed104c35000cd34c14c2ed58e1607d45c14871c7a93f47a6c111f246839c2f21bc8956037ed8de4cef7d078bc02b76f",
+      "checksum_source": "TLS download from official NuGet package endpoint; computed SHA512",
+      "size": 4996302
+    },
+    "microsoft.aspnetcore.app.runtime.linux-x64": {
+      "url": "https://api.nuget.org/v3-flatcontainer/microsoft.aspnetcore.app.runtime.linux-x64/6.0.1/microsoft.aspnetcore.app.runtime.linux-x64.6.0.1.nupkg",
+      "sha512": "865af2ac328070403202eb5f0c436abbf8edb3fd484dec92b4c0cd6d42d36c8c7e396bc9bfd13cd0b6f877baf72b3fbfb0b425a794711dbab4b0297b20143ce5",
+      "checksum_source": "TLS download from official NuGet package endpoint; computed SHA512",
+      "size": 10079331
+    }
+  },
+  "images": {
+    "cpython311": "python:3.11.17-slim-trixie@sha256:cce12316475d7d56d605f76e1d811d0dc4e7227f2d4afd29951521264f504ff8",
+    "jdk21": "eclipse-temurin:21-jdk-noble@sha256:107215954359f1ab0be058a247d7c64ed6e69c71c1682d471d38ef751ec8e964"
+  }
+}

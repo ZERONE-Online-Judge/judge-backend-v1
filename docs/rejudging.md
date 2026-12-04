@@ -6,9 +6,20 @@ submissions for a problem (optionally filtered by team and language).
 Requests require a reason. Pending submissions and future submissions are
 excluded from a bulk request. AI verification trials are immutable.
 
+Only submissions matching the current catalog ID AND full digest are eligible.
+Legacy Contest/Problems records retain their original source, raw language,
+verdict and timestamps; retry, rejudge, late callback and staged apply cannot
+change them. Read responses expose `legacy_language`, `rejudge_allowed` and
+`legacy_submission_immutable`. These generation flags supplement existing
+permission and terminal-state checks. Configuration migration cancels old
+pending staged candidates so they cannot later overwrite historical receipts.
+Reusing an old verification source creates a separate new submission and does
+not make its previous submission mutable.
+
 Each request stores an immutable judge manifest (tests, package resources,
 checker/validator hashes and resource limits). The existing judge agents
-receive their normal claim payload; agent upgrades are not required.
+receive a catalog-pinned claim payload; matching registered toolchains are
+required before a new runtime profile can execute.
 Cached bundles are reused; missing bundles are queued for the existing
 background builder. Bundle versions include per-test resource overrides.
 Ordinary jobs have priority over rejudging, followed by AI trial jobs.

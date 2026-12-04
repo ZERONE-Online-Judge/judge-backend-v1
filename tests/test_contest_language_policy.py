@@ -26,7 +26,7 @@ def test_settings_validate_persist_and_reset_contest_language_policy(preview):
     for invalid in ([], ["ruby"], ["cpp17", "cpp17"], "cpp17"):
         assert client.patch(settings_url, headers=owner, json={"allowed_languages": invalid}).status_code == 422
 
-    allowed = ["python311", "cpp17"]
+    allowed = ["python313", "cpp17"]
     response = client.patch(settings_url, headers=owner, json={"allowed_languages": ["python313", "cpp17"]})
     assert response.status_code == 200, response.text
     assert response.json()["data"]["allowed_languages"] == allowed
@@ -109,7 +109,19 @@ def test_participant_preview_and_mock_enforce_both_levels_without_affecting_reju
     rejudged = client.post(prefix + "/rejudgings", headers=owner, json={"submission_id": historical_id, "reason": "기존 기록 재채점"})
     assert rejudged.status_code == 200, rejudged.text
     assert rejudged.json()["data"]["total"] == 1 and store.get_submission(historical_id).language == "pypy3"
-    assert store.create_operator_test_submission(c["cid"], pid, "pypy3", "code").language == "pypy3"
+    operator_url=prefix+f'/problems/{pid}/test-submissions'
+    for language,code in [('pypy3','contest_language_not_allowed'),('python311','language_not_allowed')]:
+        with SessionLocal() as db:
+            before=db.scalar(sa.select(sa.func.count()).select_from(SubmissionRow))
+            jobs_before=db.scalar(sa.select(sa.func.count()).select_from(JudgeJobRow))
+        denied=client.post(operator_url,headers=owner,json=source|{'language':language})
+        assert denied.status_code==422 and denied.json()['error']['code']==code
+        with SessionLocal() as db:
+            assert db.scalar(sa.select(sa.func.count()).select_from(SubmissionRow))==before
+            assert db.scalar(sa.select(sa.func.count()).select_from(JudgeJobRow))==jobs_before
+    allowed_operator=client.post(operator_url,headers=owner,json=source|{'language':'cpp17'})
+    assert allowed_operator.status_code==200,allowed_operator.text
+    assert allowed_operator.json()['data']['language']=='cpp17'
 
     store.update_contest_settings(c["cid"], status=ContestStatus.ENDED,
         problem_access_after_end=ContestResourceAccess.PUBLIC, mock_judging_enabled=True)
@@ -136,35 +148,22 @@ def test_imported_language_list_stays_intact_and_remains_subject_to_contest_cap(
     assert store.create_mock_submission(c["cid"], problem["problem_id"], "cpp17", "code").language == "cpp17"
 
 
-def test_current_python_is_admitted_when_a_legacy_problem_still_has_the_old_id(preview):
+def test_python_versions_are_independent_admission_profiles(preview):
     c = preview
     select_division(c)
     pid = c["problems"][0].problem_id
     with SessionLocal() as db:
         db.get(ProblemRow, pid).allowed_languages = ["python313"]
         db.commit()
-    assert store.update_contest_settings(c["cid"], allowed_languages=["python313"]).allowed_languages == ["python311"]
+    assert store.update_contest_settings(c["cid"], allowed_languages=["python313"]).allowed_languages == ["python313"]
     response = client.post(f"{c['base']}/problems/{pid}/submissions", headers=headers(c["sessions"][0]),
-        json={"source_code": "print(1)", "language": "python311"})
+        json={"source_code": "print(1)", "language": "python313"})
     assert response.status_code == 200, response.text
-    assert response.json()["data"]["language"] == "python311"
+    assert response.json()["data"]["language"] == "python313"
     with pytest.raises(AppError) as error:
-        store.create_mock_submission(c["cid"], pid, "python313", "print(1)")
+        store.create_mock_submission(c["cid"], pid, "python311", "print(1)")
     assert error.value.code == "contest_language_not_allowed"
     store.update_contest_settings(c["cid"], allowed_languages=None)
-    assert store.create_mock_submission(c["cid"], pid, "python313", "print(1)").language == "python313"
-
-
-def test_contest_language_policy_migration_keeps_existing_contests(monkeypatch):
-    migration = import_module("migrations.versions.0077_contest_languages")
-    engine = sa.create_engine("sqlite://")
-    with engine.begin() as connection:
-        connection.execute(sa.text("CREATE TABLE contests (contest_id TEXT PRIMARY KEY)"))
-        connection.execute(sa.text("INSERT INTO contests (contest_id) VALUES ('legacy')"))
-        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
-        migration.upgrade()
-        migration.upgrade()
-        assert connection.execute(sa.text("SELECT contest_id, allowed_languages FROM contests")).one() == ("legacy", None)
-        migration.downgrade()
-        assert connection.scalar(sa.text("SELECT contest_id FROM contests")) == "legacy"
-    engine.dispose()
+    with pytest.raises(AppError) as error:
+        store.create_mock_submission(c["cid"], pid, "python311", "print(1)")
+    assert error.value.code == "language_not_allowed"

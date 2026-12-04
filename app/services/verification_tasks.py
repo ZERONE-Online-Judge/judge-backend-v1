@@ -16,6 +16,7 @@ from app.orm_models import (
     VerificationSnapshotRow as Snapshot,
 )
 from app.services import verification_ai as ai
+from app.judge_catalog import PROFILES, CATALOG_ID, CATALOG_DIGEST
 from app.services import verification_agent_tools as caps
 from app.services import verification_workspace as workspace
 from app.services.errors import AppError, not_found
@@ -231,12 +232,7 @@ def inherit(state, parent):
     state["workspace_readonly"] = copy.deepcopy(old.get("workspace_readonly", {}))
     omitted = []
     for key, item in old.get("artifacts", {}).items():
-        extension = {
-            "python313": "py", "python311": "py",
-            "cpp17": "cpp",
-            "c99": "c",
-            "java8": "java", "pypy3": "py", "kotlin": "kt",
-        }.get(item["language"], "txt")
+        extension = PROFILES.get(item["language"], {}).get("sourceExtension", ".txt").lstrip(".")
         path = f"previous/{parent.analysis_id}/{key}.{extension}"
         try:
             workspace.put(state, path, item["source"].encode())
