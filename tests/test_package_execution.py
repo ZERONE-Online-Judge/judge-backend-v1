@@ -25,6 +25,11 @@ def result(artifacts=None, **updates):
             "artifacts": {name: base64.b64encode(content).decode() for name, content in (artifacts or {}).items()}, **updates}
 
 
+@pytest.fixture(autouse=True)
+def isolated_operation_root(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "package_operation_root", str(tmp_path / "package-operations"))
+
+
 @pytest.fixture
 def source(monkeypatch):
     data = {"source": b"synthetic source", "header": b"// testlib\xff raw bytes\n"}

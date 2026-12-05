@@ -88,6 +88,24 @@ Services:
   sends through SMTP or Resend directly.
 - `verification-ai-worker`: shared GPT analysis of verification verdict mismatches; configure `OPENAI_API_KEY` in `deploy/env/backend.env`. See [configuration, cache and troubleshooting](../docs/verification-ai.md).
 - `notice-worker`: scheduled emergency notice publisher
+
+Package-tool API operations keep small, source-free ownership intents in the
+`package_operations` named volume at `/var/lib/zoj-package-operations`. Both API
+colors and `notice-worker` share this mount and `PACKAGE_OPERATION_ROOT`.
+A worker's live file lease protects its own operation. Startup and periodic
+recovery cancel only inactive marked operations; unknown files or uncertain
+Core cancellation responses remain for a later retry. Do not remove this volume
+with `down -v` while operations may be outstanding. No database migration is
+required. This mount is separate from user files and object storage.
+
+Overrides must preserve the same writable named volume and root in all three
+services. `bluegreen.sh` checks the rendered Compose storage contract before
+capacity checks/start/deploy, so an override cannot silently make ownership
+state temporary or local to one API color. Direct Compose users can run:
+
+```bash
+docker compose -f deploy/compose.backend.yaml config --format json | python3 deploy/package_operation_storage.py
+```
 - `postgres-backup`: legacy optional profile, daily database-only `pg_dump -Fc`
 
 For production, use the [full ZOJ service backup](../docs/service-backups.md).
