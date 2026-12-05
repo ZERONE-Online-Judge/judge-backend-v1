@@ -1,0 +1,98 @@
+"""Optional warm bundles preserve current typed execution contracts."""
+import gzip
+import hashlib
+import json
+
+import pytest
+from sqlalchemy import select
+
+from app.judge_catalog import ACTIVE_LANGUAGES, CATALOG_DIGEST, CATALOG_ID, runtime_profile_id
+from app.orm_models import ProblemAssetRow, ProblemRow, TestcaseRow as CaseRow
+from app.services.judging_inputs import MAX_INLINE_JUDGE_BUNDLE_BYTES, individual_judge_files_marker
+from app.services.storage import object_storage
+from app.services.store import store
+from tests.test_ioi_subtasks import context, ioi_database
+
+
+def checker(context, language):
+    key = f"synthetic/package-files/checker/{language}"
+    content = b"synthetic checker source"
+    object_storage.write_bytes(key, content)
+    with context.sessions() as db:
+        row = ProblemAssetRow(contest_id=context.cid, problem_id=context.pid,
+            original_filename="checker.versioned", storage_key=key,
+            mime_type="text/plain", file_size=len(content), sha256=hashlib.sha256(content).hexdigest(),
+            source_language=language)
+        db.add(row);db.commit()
+        return row.asset_id
+
+
+@pytest.mark.parametrize("language", ACTIVE_LANGUAGES)
+def test_warm_bundle_retains_exact_checker_language_profile(context, language):
+    checker(context, language)
+    key = store.warm_problem_judge_bundle(context.cid, context.pid)
+    assert key is not None
+    value = json.loads(gzip.decompress(object_storage.read_bytes(key)))
+    assert value["catalog_id"] == CATALOG_ID
+    assert value["catalog_digest"] == CATALOG_DIGEST
+    [asset] = value["package_files"]
+    assert asset["source_language"] == language
+    assert asset["runtime_profile_id"] == runtime_profile_id(language)
+
+
+def test_same_checker_bytes_with_different_profile_invalidate_bundle(context):
+    identifier = checker(context, "cpp14")
+    first = store.warm_problem_judge_bundle(context.cid, context.pid)
+    with context.sessions() as db:
+        db.get(ProblemAssetRow, identifier).source_language = "cpp23"
+        db.commit()
+    second = store.warm_problem_judge_bundle(context.cid, context.pid)
+    assert second != first
+    assert json.loads(gzip.decompress(object_storage.read_bytes(first)))["package_files"][0]["source_language"] == "cpp14"
+    assert json.loads(gzip.decompress(object_storage.read_bytes(second)))["package_files"][0]["source_language"] == "cpp23"
+
+
+def test_json_escaping_over_bundle_budget_falls_back_to_individual_objects(context):
+    # The original data sum is below 8 MiB; JSON escaping expands NUL sixfold.
+    content = b"\0" * (MAX_INLINE_JUDGE_BUNDLE_BYTES // 5)
+    object_storage.write_bytes("synthetic-json-expansion", content)
+    with context.sessions() as db:
+        case = db.scalar(select(CaseRow).where(CaseRow.testcase_set_id == context.setid, CaseRow.display_order == 1))
+        case.input_storage_key = "synthetic-json-expansion"
+        case.input_sha256 = hashlib.sha256(content).hexdigest()
+        db.commit()
+        problem = db.get(ProblemRow, context.pid)
+        cases = list(db.scalars(select(CaseRow).where(CaseRow.testcase_set_id == context.setid)))
+        key = store._judge_bundle_key(context.cid, problem, context.setid, cases, [])
+    assert store.warm_problem_judge_bundle(context.cid, context.pid) is None
+    assert object_storage.size_bytes(key) is None
+    assert object_storage.read_bytes(individual_judge_files_marker(key)) == b"1"
+    assert object_storage.read_bytes("synthetic-json-expansion") == content
+
+
+def test_inferred_checker_language_and_current_catalog_change_cache_key(context, monkeypatch):
+    from app.services import store as store_module
+    identifier = checker(context, "cpp17")
+    with context.sessions() as db:
+        asset = db.get(ProblemAssetRow, identifier)
+        asset.original_filename, asset.source_language = "checker.cpp", None
+        db.commit()
+    first = store.warm_problem_judge_bundle(context.cid, context.pid)
+    with context.sessions() as db:
+        db.get(ProblemAssetRow, identifier).original_filename = "checker.py"
+        db.commit()
+    second = store.warm_problem_judge_bundle(context.cid, context.pid)
+    assert second != first
+    assert json.loads(gzip.decompress(object_storage.read_bytes(second)))["package_files"][0]["source_language"] == "python311"
+    monkeypatch.setattr(store_module, "CATALOG_DIGEST", "0" * 64)
+    assert store.warm_problem_judge_bundle(context.cid, context.pid) not in {first, second}
+
+
+def test_legacy_editor_bundle_retains_catalog_identity():
+    from types import SimpleNamespace
+    from app.services.editor_judging import optional_testcase_bundle
+    case = SimpleNamespace(index=1, input_sha="input", answer_sha="output")
+    raw = optional_testcase_bundle([case], {"input": b"19 23\n", "output": b"42\n"})
+    value = json.loads(gzip.decompress(raw))
+    assert (value["catalog_id"], value["catalog_digest"]) == (CATALOG_ID, CATALOG_DIGEST)
+    assert value["testcases"][0]["input_text"] == "19 23\n"

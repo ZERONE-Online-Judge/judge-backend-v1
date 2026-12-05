@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from uuid import uuid4
 import gzip
+import hashlib
 import pytest
 
 from app.orm_models import EditorJudgeRunRow as Run
@@ -55,3 +56,27 @@ def test_stored_legacy_bundle_decompression_is_bounded(database, monkeypatch):
     object_storage.write_bytes("synthetic-large-bundle", gzip.compress(b" " * 1024**2))
     monkeypatch.setattr(object_storage, "read_bytes", lambda _: pytest.fail("Unbounded object read"))
     assert judging.small_stored_bundle("synthetic-large-bundle") is None
+
+
+@pytest.mark.parametrize("side", ["input", "answer"])
+def test_binary_editor_snapshot_preserves_raw_object_fallback(database, side):
+    raw = b"\x00\xff\r\n42\n"
+    digest = hashlib.sha256(raw).hexdigest()
+    def binary(manifest, files):
+        case = manifest["testcases"][0]
+        previous = case[side + "_sha"]
+        case[side + "_sha"] = digest
+        del files["blobs/" + previous]
+        files["blobs/" + digest] = raw
+    response = submit(snapshot(change=binary))
+    assert response.status_code == 202, response.text
+    identifier = response.json()["data"]["id"]
+    with database() as db:
+        row = db.get(Run, identifier)
+        assert row.payload["bundle_key"] is None
+        case = next(case for case in row.payload["testcases"] if case["display_order"] == 2)
+        key = case["input_storage_key" if side == "input" else "output_storage_key"]
+        assert object_storage.read_bytes(key) == raw
+    assignment = claim(node())[0]
+    assert "bundle_url" not in assignment
+    assert all(case["input_url"] and case["output_url"] for case in assignment["testcases"])

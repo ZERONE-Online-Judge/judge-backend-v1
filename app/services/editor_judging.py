@@ -61,11 +61,15 @@ def optional_testcase_bundle(testcases, content):
         budget += 128 + 6 * (len(content[case.input_sha]) + len(content[case.answer_sha]))
         if budget > MAX_BUNDLE_BYTES:
             return None
-    cases = [{"display_order": case.index,
-              "input_text": content[case.input_sha].decode("utf-8-sig"),
-              "output_text": content[case.answer_sha].decode("utf-8-sig")}
-             for case in sorted(testcases, key=lambda case: case.index)]
-    raw = json.dumps({"testcases": cases}, ensure_ascii=False).encode()
+    try:
+        cases = [{"display_order": case.index,
+                  "input_text": content[case.input_sha].decode("utf-8-sig"),
+                  "output_text": content[case.answer_sha].decode("utf-8-sig")}
+                 for case in sorted(testcases, key=lambda case: case.index)]
+    except UnicodeDecodeError:
+        return None
+    raw = json.dumps({"catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST,
+                      "testcases": cases}, ensure_ascii=False).encode()
     return gzip.compress(raw, mtime=0) if len(raw) <= MAX_BUNDLE_BYTES else None
 
 
@@ -253,8 +257,6 @@ def create(email, source, fingerprint):
         if len(content[snapshot.source.sha256]) > 1024**2:
             raise ValueError("Solution source exceeds 1MiB")
         code = content[snapshot.source.sha256].decode("utf-8-sig")
-        for sha in {sha for case in snapshot.testcases for sha in (case.input_sha, case.answer_sha)}:
-            content[sha].decode("utf-8-sig")
         bundle = optional_testcase_bundle(snapshot.testcases, content)
     except (ValueError, KeyError, UnicodeError, zipfile.BadZipFile, RuntimeError, ValidationError) as error:
         raise AppError(422, "editor_judge_snapshot_invalid", "채점 자료 형식·파일 무결성을 확인하세요.") from error
@@ -392,7 +394,8 @@ def resume(email, parent_id, operation_id):
             bundled_remaining = [c for c in all_cases if c['display_order'] not in excluded]
             if {c['display_order'] for c in bundled_remaining} != {c['display_order'] for c in remaining}:
                 raise AppError(409, "editor_judge_snapshot_changed", "보관된 테스트 자료가 다릅니다.")
-            object_storage.write_bytes(key, gzip.compress(json.dumps({"testcases": bundled_remaining}, ensure_ascii=False).encode(), mtime=0), "application/gzip")
+            object_storage.write_bytes(key, gzip.compress(json.dumps({"catalog_id": CATALOG_ID,
+                "catalog_digest": CATALOG_DIGEST, "testcases": bundled_remaining}, ensure_ascii=False).encode(), mtime=0), "application/gzip")
         payload["bundle_key"], payload["excluded_orders"] = key, sorted(excluded)
         payload["testcases"] = [c for c in payload["testcases"] if c["display_order"] != failed]
         row = Run(operation_key=operation, owner_id=account.account_id, dataset_key=parent.dataset_key,

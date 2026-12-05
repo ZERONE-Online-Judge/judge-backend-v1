@@ -4438,6 +4438,7 @@ class DbStore:
         mime_type: str,
         file_size: int,
         sha256: str,
+        source_language: str | None = None,
     ) -> ProblemAsset:
         with self._session() as db:
             problem = db.get(ProblemRow, problem_id)
@@ -4451,6 +4452,7 @@ class DbStore:
                 mime_type=mime_type,
                 file_size=file_size,
                 sha256=sha256,
+                source_language=source_language,
             )
             db.add(row)
             db.commit()
@@ -6467,6 +6469,8 @@ class DbStore:
                     role_assets.append((role, asset))
                     break
         digest = hashlib.sha256()
+        digest.update(json.dumps(["judge-bundle-v3", CATALOG_ID, CATALOG_DIGEST,
+                                  MAX_INLINE_JUDGE_BUNDLE_BYTES]).encode())
         digest.update(problem.problem_id.encode("utf-8"))
         digest.update(str(problem.time_limit_ms).encode("utf-8"))
         digest.update(str(problem.memory_limit_mb).encode("utf-8"))
@@ -6485,6 +6489,8 @@ class DbStore:
             digest.update(role.encode("utf-8"))
             digest.update(asset.asset_id.encode("utf-8"))
             digest.update(asset.sha256.encode("utf-8"))
+            digest.update(asset.original_filename.encode("utf-8"))
+            digest.update(str(asset.source_language or "").encode("utf-8"))
         version_hash = digest.hexdigest()
         return f"contests/{contest_id}/problems/{problem.problem_id}/judge-bundles/{testcase_set_id}-{version_hash}.json.gz"
 
@@ -6527,6 +6533,8 @@ class DbStore:
             return data
 
         bundle = {
+            "catalog_id": CATALOG_ID,
+            "catalog_digest": CATALOG_DIGEST,
             "version_hash": version_hash,
             "problem": {
                 "problem_id": problem.problem_id,
@@ -6550,6 +6558,14 @@ class DbStore:
             output_bytes = read_for_bundle(case.output_storage_key)
             if output_bytes is None:
                 return None
+            try:
+                input_text = input_bytes.decode("utf-8-sig")
+                output_text = output_bytes.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                # A text bundle is optional; binary test data must retain its
+                # original independently hashed bytes for the native runtime.
+                object_storage.write_bytes(marker, b"1")
+                return None
             bundle["testcases"].append(
                 {
                     "testcase_id": case.testcase_id,
@@ -6558,8 +6574,8 @@ class DbStore:
                     "memory_limit_mb_override": case.memory_limit_mb_override,
                     "input_storage_key": case.input_storage_key,
                     "output_storage_key": case.output_storage_key,
-                    "input_text": input_bytes.decode("utf-8-sig"),
-                    "output_text": output_bytes.decode("utf-8-sig"),
+                    "input_text": input_text,
+                    "output_text": output_text,
                 }
             )
 
@@ -6574,11 +6590,19 @@ class DbStore:
                     "storage_key": asset.storage_key,
                     "original_filename": asset.original_filename,
                     "sha256": asset.sha256,
+                    **(checker_metadata(asset.original_filename, asset.source_language) if role == "checker" else {}),
                     "inline_bytes_b64": base64.b64encode(blob).decode("ascii"),
                 }
             )
 
-        compressed = gzip.compress(json.dumps(bundle, ensure_ascii=False).encode("utf-8"))
+        raw = json.dumps(bundle, ensure_ascii=False).encode("utf-8")
+        if len(raw) > MAX_INLINE_JUDGE_BUNDLE_BYTES:
+            object_storage.write_bytes(marker, b"1")
+            return None
+        compressed = gzip.compress(raw)
+        if len(compressed) > MAX_INLINE_JUDGE_BUNDLE_BYTES:
+            object_storage.write_bytes(marker, b"1")
+            return None
         object_storage.write_bytes(bundle_key, compressed, "application/gzip")
         return bundle_key
 

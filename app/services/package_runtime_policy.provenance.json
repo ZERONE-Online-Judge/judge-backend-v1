@@ -1,0 +1,7 @@
+{
+  "canonical_source": "editor-backend-v1/app/runtime_policy.py",
+  "source_sha256": "07e33af6e77e054f781bdf1e18226d4bd88d33daea8074d4a3cc95ed31a8ea1b",
+  "mirror_sha256": "f577a048f63d01e91886dab456cc7a72f371b1ac26b8f9f201adbf4a66071e83",
+  "only_transformation": "from .judge_catalog import -> from app.judge_catalog import",
+  "usage": "Pure command/environment/resource-plan functions only. No host runtime_fingerprint or subprocess is called."
+}

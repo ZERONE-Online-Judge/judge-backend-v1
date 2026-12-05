@@ -12,7 +12,7 @@ from app.problem_languages import ProblemStatements, StatementTranslation, valid
 from app.presentation_alerts import AlertMinutes, default_alert_minutes
 
 from app.models import ContestAffiliationName, ContestResourceAccess, ContestStatus, ContestVisibility, ParticipantTeam, ProblemAsset, ProblemRestriction, ScoreboardFreezeMode, ScoreboardReleaseMode, SubmissionStatus, TeamMemberRole, now_utc
-from app.services import discord_webhooks, upload_limits
+from app.services import discord_webhooks, upload_limits, package_execution
 from app.services.authz import has_contest_permission, is_contest_master, require_contest_staff, require_staff
 from app.services.access_logging import write_access_log
 from app.services.automatic_notices import time_update_notice_body
@@ -316,6 +316,7 @@ class ProblemUpdateRequest(BaseModel):
 
 
 class ProblemAssetCreateRequest(BaseModel):
+    source_language: JudgeLanguage | None = None
     original_filename: str
     storage_key: str
     mime_type: str
@@ -1747,7 +1748,7 @@ async def problem_assets(contest_id: str, problem_id: str, request: Request):
 
 @router.post("/operator/contests/{contest_id}/problems/{problem_id}/assets")
 async def create_problem_asset(contest_id: str, problem_id: str, payload: ProblemAssetCreateRequest, request: Request, background_tasks: BackgroundTasks):
-    require_contest_staff(request, contest_id, "contest.problem.manage")
+    account = require_contest_staff(request, contest_id, "contest.problem.manage")
     _require_contest_mutation_open(contest_id)
     _require_storage_namespace(contest_id, payload.storage_key)
     limit = upload_limits.problem_file_limit(payload.storage_key, payload.mime_type)
@@ -1763,9 +1764,11 @@ async def create_problem_asset(contest_id: str, problem_id: str, payload: Proble
         mime_type=payload.mime_type,
         file_size=payload.file_size,
         sha256=payload.sha256,
+        source_language=payload.source_language,
     )
     try:
-        verify_active_testcases_with_candidate_asset(contest_id, problem_id, candidate_asset)
+        await run_in_threadpool(package_execution.run_as_actor, account.sso_account_id,
+                                verify_active_testcases_with_candidate_asset, contest_id, problem_id, candidate_asset)
     except PackageBuildError as error:
         try:
             object_storage.delete(payload.storage_key)
@@ -1781,6 +1784,7 @@ async def create_problem_asset(contest_id: str, problem_id: str, payload: Proble
             mime_type=payload.mime_type,
             file_size=payload.file_size,
             sha256=payload.sha256,
+            source_language=payload.source_language,
         )
     except ValueError:
         raise not_found()
@@ -1943,7 +1947,7 @@ async def create_verified_testcase_set_from_zip(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
 ):
-    require_contest_staff(request, contest_id, "contest.problem.manage")
+    account = require_contest_staff(request, contest_id, "contest.problem.manage")
     _require_contest_mutation_open(contest_id)
 
     def import_and_verify():
@@ -1955,7 +1959,7 @@ async def create_verified_testcase_set_from_zip(
             return result
 
     try:
-        result = await run_in_threadpool(import_and_verify)
+        result = await run_in_threadpool(package_execution.run_as_actor, account.sso_account_id, import_and_verify)
     except PackageBuildError as error:
         raise AppError(422, "testcase_verification_failed", str(error))
     except ValueError:
@@ -1972,13 +1976,13 @@ async def create_verified_testcase_set(
     request: Request,
     background_tasks: BackgroundTasks,
 ):
-    require_contest_staff(request, contest_id, "contest.problem.manage")
+    account = require_contest_staff(request, contest_id, "contest.problem.manage")
     _require_contest_mutation_open(contest_id)
     for case in payload.cases:
         _require_storage_namespace(contest_id, case.input_storage_key, case.output_storage_key)
     try:
         result = await run_in_threadpool(
-            build_verified_testcase_set,
+            package_execution.run_as_actor, account.sso_account_id, build_verified_testcase_set,
             contest_id,
             problem_id,
             [

@@ -86,7 +86,7 @@ def config(value):
         allowed_env = {"PATH", "LANG", "HOME", "TMPDIR", "JAVA_HOME", "DOTNET_ROOT", "DOTNET_CLI_TELEMETRY_OPTOUT",
                        "DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "DOTNET_NOLOGO", "NUGET_PACKAGES", "GOPROXY", "GOSUMDB",
                        "GOTOOLCHAIN", "GO111MODULE", "GOCACHE", "GOTMPDIR", "GOCACHEPROG",
-                       "DOTNET_HOST_PATH", "UseSharedCompilation", "DOTNET_EnableDiagnostics"}
+                       "DOTNET_HOST_PATH", "UseSharedCompilation", "DOTNET_EnableDiagnostics", "XDG_CONFIG_HOME"}
         env = value["environment"]
         if not isinstance(env, dict) or env.keys() - allowed_env or any(not isinstance(v, str) or len(v)>8192 or "\x00" in v for v in env.values()):
             raise ValueError("Invalid runtime environment")

@@ -10,7 +10,7 @@ QUEUED_TESTCASES_NOT_READY = "채점 대기 중 활성 테스트가 없어 실�
 
 # Bundles are an optimization. Large inputs go to the judge as independent
 # artifacts so encoding and expanding a single bundle cannot exhaust memory.
-MAX_INLINE_JUDGE_BUNDLE_BYTES = 64 * 1024**2
+MAX_INLINE_JUDGE_BUNDLE_BYTES = 8 * 1024**2
 
 
 def individual_judge_files_marker(bundle_key: str) -> str:
