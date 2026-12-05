@@ -7,6 +7,7 @@ from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker, with_loader_criteria
 
 from app.settings import settings
+from app.judge_catalog import ACTIVE_LANGUAGES
 
 
 connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
@@ -444,7 +445,8 @@ def create_schema() -> None:
             columns = {column["name"] for column in inspector.get_columns("problems")}
             if "allowed_languages" not in columns:
                 with engine.begin() as connection:
-                    connection.execute(text("""ALTER TABLE problems ADD COLUMN allowed_languages JSON DEFAULT '["cpp17","python311","java8","c99","pypy3","kotlin"]' NOT NULL"""))
+                    languages = json.dumps(list(ACTIVE_LANGUAGES)).replace("'", "''")
+                    connection.execute(text(f"ALTER TABLE problems ADD COLUMN allowed_languages JSON DEFAULT '{languages}' NOT NULL"))
             if "language_resource_limits" not in columns:
                 with engine.begin() as connection:
                     connection.execute(text("ALTER TABLE problems ADD COLUMN language_resource_limits JSON DEFAULT '{}' NOT NULL"))

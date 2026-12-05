@@ -1,4 +1,5 @@
 from datetime import datetime
+import json
 
 from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -6,7 +7,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 from app.models import new_id, now_utc
 from app.presentation_alerts import default_alert_minutes
-from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
+from app.judge_catalog import ACTIVE_LANGUAGES, CATALOG_ID, CATALOG_DIGEST
 
 
 class ContestRow(Base):
@@ -163,7 +164,10 @@ class ProblemRow(Base):
     editorial_translations: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     time_limit_ms: Mapped[int] = mapped_column(Integer)
     memory_limit_mb: Mapped[int] = mapped_column(Integer)
-    allowed_languages: Mapped[list] = mapped_column(JSON, default=lambda: ["cpp17", "python311", "java8", "c99", "pypy3", "kotlin"])
+    allowed_languages: Mapped[list] = mapped_column(
+        JSON, default=lambda: list(ACTIVE_LANGUAGES),
+        server_default=text("'" + json.dumps(list(ACTIVE_LANGUAGES)).replace("'", "''") + "'"),
+    )
     language_resource_limits: Mapped[dict] = mapped_column(JSON, default=dict)
     display_order: Mapped[int] = mapped_column(Integer)
 
