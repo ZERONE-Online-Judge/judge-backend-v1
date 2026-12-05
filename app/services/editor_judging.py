@@ -1,3 +1,4 @@
+from app.checker_profiles import checker_metadata
 """Authenticated Editor snapshots dispatched to the existing judge protocol."""
 import gzip
 import base64
@@ -10,6 +11,7 @@ import stat
 import threading
 import time
 import zipfile
+from app.zip_safety import preflight_zip
 from datetime import timedelta, timezone
 from typing import Literal
 from uuid import uuid4
@@ -26,7 +28,8 @@ from app.services.errors import AppError
 from app.services.node_credentials import valid_node_credential
 from app.services.storage import object_storage
 from app.settings import settings
-from app.judge_languages import DEFAULT_LANGUAGES, LANGUAGES, NEW_LANGUAGES, RUNTIME_CAPABILITY
+from app.judge_languages import DEFAULT_LANGUAGES, LANGUAGES, NEW_LANGUAGES, RUNTIME_CAPABILITY, JudgeLanguage
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST, assignment_profile, assert_assignment_profile
 from app.services.problem_archive import ResourceLimit
 from app.language_limits import agent_problem
 
@@ -34,6 +37,7 @@ ACTIVE = {"uploading", "waiting", "preparing", "judging"}
 RUNNING = {"preparing", "judging"}
 MAX_ARCHIVE = 512 * 1024**2
 MAX_CONTENT = 512 * 1024**2
+MAX_BUNDLE_BYTES = 8 * 1024**2
 HASH = r"^[a-f0-9]{64}$"
 FULL_VERIFICATION = "editor-judge-full-v1"
 SUBTASKS = "zoj-judge-subtasks-v1"
@@ -45,13 +49,47 @@ _maintenance_lock = threading.Lock()
 _last_maintenance = 0.0
 
 
+def optional_testcase_bundle(testcases, content):
+    """Bundle only small datasets; repeated large blobs keep object refs.
+
+    JSON can escape a UTF-8 byte into six bytes. Bound the sum across case
+    references before decoding, so deduplication cannot hide large expansion.
+    This is an optional transfer optimization, never a testcase/file quota.
+    """
+    budget = 32
+    for case in testcases:
+        budget += 128 + 6 * (len(content[case.input_sha]) + len(content[case.answer_sha]))
+        if budget > MAX_BUNDLE_BYTES:
+            return None
+    try:
+        cases = [{"display_order": case.index,
+                  "input_text": content[case.input_sha].decode("utf-8-sig"),
+                  "output_text": content[case.answer_sha].decode("utf-8-sig")}
+                 for case in sorted(testcases, key=lambda case: case.index)]
+    except UnicodeDecodeError:
+        return None
+    raw = json.dumps({"catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST,
+                      "testcases": cases}, ensure_ascii=False).encode()
+    return gzip.compress(raw, mtime=0) if len(raw) <= MAX_BUNDLE_BYTES else None
+
+
+def small_stored_bundle(key):
+    """Legacy large bundles also fall back without unbounded decompression."""
+    try:
+        with object_storage.open_reader(key) as source, gzip.GzipFile(fileobj=source) as compressed:
+            raw = compressed.read(MAX_BUNDLE_BYTES + 1)
+        return json.loads(raw)["testcases"] if len(raw) <= MAX_BUNDLE_BYTES else None
+    except (OSError, ValueError, KeyError, UnicodeError, EOFError):
+        return None
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
 class Source(Strict):
     name: str = Field(min_length=1, max_length=150)
-    language: Literal["cpp17", "python311", "python313", "c99", "java8", "pypy3", "kotlin"]
+    language: JudgeLanguage
     sha256: str = Field(pattern=HASH)
 
 
@@ -84,6 +122,8 @@ def case_result_value(item):
 class Resource(Strict):
     name: str = Field(min_length=1, max_length=150)
     role: Literal["checker", "package-resource"]
+    source_language: JudgeLanguage | None = None
+    runtime_profile_id: str | None = None
     sha256: str = Field(pattern=HASH)
 
     @field_validator("name")
@@ -96,6 +136,9 @@ class Resource(Strict):
 
 class Snapshot(Strict):
     format: Literal["zoj-editor-judge-v1"]
+    catalog_id: Literal[CATALOG_ID]
+    catalog_digest: Literal[CATALOG_DIGEST]
+    runtime_profile_id: str
     operation_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     project_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     context_hash: str = Field(pattern=HASH)
@@ -105,7 +148,7 @@ class Snapshot(Strict):
     collect_all_results: bool = False
     scoring_mode: Literal["icpc", "ioi"] = "icpc"
     reference_output: bool = False
-    language_resource_limits: dict[str, ResourceLimit] = Field(default_factory=dict, max_length=7)
+    language_resource_limits: dict[str, ResourceLimit] = Field(default_factory=dict, max_length=len(LANGUAGES))
 
     @field_validator("language_resource_limits")
     @classmethod
@@ -134,6 +177,7 @@ def owner(db, email, lock=False):
 
 def public_run(row):
     return {
+        **{name: row.payload.get(name) for name in ("catalog_id", "catalog_digest", "runtime_profile_id")},
         "id": row.run_id, "status": row.status,
         "progress_current": row.progress_current, "progress_total": row.testcase_count,
         "progress_phase": row.progress_phase if row.status == "judging" else None,
@@ -146,10 +190,11 @@ def public_run(row):
 def capabilities():
     with SessionLocal() as db:
         nodes = db.scalars(select(JudgeNodeRow).where(JudgeNodeRow.schedulable.is_(True), JudgeNodeRow.allow_editor.is_(True))).all()
+        nodes = [node for node in nodes if RUNTIME_CAPABILITY in (node.execution_capabilities or [])]
         versions = sorted({(n.agent_version, n.execution_revision or "") for n in nodes})
         revision = hashlib.sha256(json.dumps([FULL_VERIFICATION, settings.release_version, versions], separators=(",", ":")).encode()).hexdigest()[:16]
         return {
-            "backend": "zoj", "runtime_revision": "zoj-judge-" + revision,
+            "backend": "zoj", "catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST, "runtime_revision": "zoj-judge-" + revision,
             "languages": list(DEFAULT_LANGUAGES),
             "full_suite_protocol": FULL_VERIFICATION,
             "subtask_protocol": SUBTASKS,
@@ -169,6 +214,7 @@ def create(email, source, fingerprint):
         raise AppError(413, "editor_judge_archive_large", "채점 자료 ZIP은 512MiB 이하여야 합니다.")
     source.seek(0)
     try:
+        preflight_zip(source, max_entries=2102, max_directory_bytes=2102 * 512)
         archive = zipfile.ZipFile(source)
         entries = archive.infolist()
         if len(entries) > 2102 or len({i.filename for i in entries}) != len(entries):
@@ -184,6 +230,8 @@ def create(email, source, fingerprint):
         if archive.getinfo("manifest.json").file_size > 2 * 1024**2:
             raise ValueError("Snapshot manifest exceeds 2MiB")
         snapshot = Snapshot.model_validate_json(archive.read("manifest.json"))
+        if snapshot.runtime_profile_id != CATALOG_ID + ":" + snapshot.source.language:
+            raise ValueError("runtime_profile_mismatch")
         if len({c.index for c in snapshot.testcases}) != len(snapshot.testcases):
             raise ValueError("Duplicate testcase order")
         if sum(r.role == "checker" for r in snapshot.resources) != 1 or len({r.name for r in snapshot.resources}) != len(snapshot.resources):
@@ -194,6 +242,11 @@ def create(email, source, fingerprint):
         if {i.filename for i in entries} != {"manifest.json", *("blobs/" + s for s in hashes)}:
             raise ValueError("Snapshot files do not match the manifest")
         content = {}
+        for resource in snapshot.resources:
+            if resource.role == "checker":
+                expected = checker_metadata(resource.name, resource.source_language)
+                if resource.runtime_profile_id != expected["runtime_profile_id"]:
+                    raise ValueError("runtime_profile_mismatch")
         for sha in hashes:
             if archive.getinfo("blobs/" + sha).file_size > 128 * 1024**2:
                 raise ValueError("A snapshot file exceeds 128MiB")
@@ -204,11 +257,7 @@ def create(email, source, fingerprint):
         if len(content[snapshot.source.sha256]) > 1024**2:
             raise ValueError("Solution source exceeds 1MiB")
         code = content[snapshot.source.sha256].decode("utf-8-sig")
-        cases = [
-            {"display_order": c.index, "input_text": content[c.input_sha].decode("utf-8-sig"),
-             "output_text": content[c.answer_sha].decode("utf-8-sig")}
-            for c in sorted(snapshot.testcases, key=lambda c: c.index)
-        ]
+        bundle = optional_testcase_bundle(snapshot.testcases, content)
     except (ValueError, KeyError, UnicodeError, zipfile.BadZipFile, RuntimeError, ValidationError) as error:
         raise AppError(422, "editor_judge_snapshot_invalid", "채점 자료 형식·파일 무결성을 확인하세요.") from error
     caps = capabilities()
@@ -242,24 +291,24 @@ def create(email, source, fingerprint):
         if not existing and db.scalar(select(func.count()).select_from(Run).where(Run.status.in_(ACTIVE))) >= 256:
             raise AppError(429, "editor_judge_busy", "채점 대기열이 가득 찼습니다. 잠시 후 다시 요청하세요.")
         dataset_key = hashlib.sha256(json.dumps([
-            snapshot.project_id, snapshot.context_hash, snapshot.time_limit_ms, snapshot.memory_limit_mb, snapshot.reference_output, snapshot.scoring_mode,
+            snapshot.catalog_id, snapshot.catalog_digest, snapshot.project_id, snapshot.context_hash, snapshot.time_limit_ms, snapshot.memory_limit_mb, snapshot.reference_output, snapshot.scoring_mode,
             {key: value.model_dump(exclude_none=True) for key,value in snapshot.language_resource_limits.items()},
             [c.model_dump() for c in sorted(snapshot.testcases, key=lambda c: c.index)],
             [r.model_dump() for r in sorted(snapshot.resources, key=lambda r: r.name)],
         ], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         prefix = "editor-judge/" + account.account_id + "/" + dataset_key + "/"
-        bundle_key = prefix + "testcases.json.gz"
+        bundle_key = prefix + "testcases.json.gz" if bundle is not None else None
         case_refs = [{"display_order": c.index, "input_storage_key": prefix + c.input_sha,
                       "output_storage_key": prefix + c.answer_sha} for c in sorted(snapshot.testcases, key=lambda c: c.index)]
         resources = [{"original_filename": r.name, "role": r.role, "storage_key": prefix + r.sha256,
-                      "sha256": r.sha256} for r in snapshot.resources]
+                      "sha256": r.sha256, **({"source_language": r.source_language, "runtime_profile_id": r.runtime_profile_id} if r.role == "checker" else {})} for r in snapshot.resources]
         hashes = sorted({sha for c in snapshot.testcases for sha in (c.input_sha, c.answer_sha)} | {r.sha256 for r in snapshot.resources})
-        written = [bundle_key, *(prefix + sha for sha in hashes)]
+        written = [*([] if bundle_key is None else [bundle_key]), *(prefix + sha for sha in hashes)]
         row = existing
         if not row:
             row = Run(operation_key=operation, owner_id=account.account_id, dataset_key=dataset_key, project_id=snapshot.project_id,
-                      fingerprint=fingerprint, testcase_count=len(cases), storage_keys=written, status="uploading",
-                      payload={"language": snapshot.source.language, "source_code": code,
+                      fingerprint=fingerprint, testcase_count=len(snapshot.testcases), storage_keys=written, status="uploading",
+                      payload={**assignment_profile(snapshot.source.language), "language": snapshot.source.language, "source_code": code,
                                "source_name": snapshot.source.name, "context_hash": snapshot.context_hash,
                                "time_limit_ms": snapshot.time_limit_ms, "memory_limit_mb": snapshot.memory_limit_mb,
                                "language_resource_limits": {key: value.model_dump(exclude_none=True) for key,value in snapshot.language_resource_limits.items()},
@@ -275,8 +324,8 @@ def create(email, source, fingerprint):
         run_id = row.run_id
 
     try:
-        if object_storage.size_bytes(bundle_key) is None:
-            object_storage.write_bytes(bundle_key, gzip.compress(json.dumps({"testcases": cases}, ensure_ascii=False).encode(), mtime=0), "application/gzip")
+        if bundle_key is not None and object_storage.size_bytes(bundle_key) is None:
+            object_storage.write_bytes(bundle_key, bundle, "application/gzip")
         for sha in hashes:
             if object_storage.size_bytes(prefix + sha) is None:
                 object_storage.write_bytes(prefix + sha, content[sha])
@@ -333,19 +382,25 @@ def resume(email, parent_id, operation_id):
             raise AppError(429, "editor_judge_busy", "채점 대기열이 가득 찼습니다.")
         payload = copy.deepcopy(parent.payload)
         excluded = set(payload["excluded_orders"]) | {failed}
-        if object_storage.size_bytes(payload["base_bundle_key"]) is None:
+        base_key = payload.get("base_bundle_key")
+        if base_key and object_storage.size_bytes(base_key) is None:
             raise AppError(410, "editor_judge_snapshot_expired", "임시 채점 자료가 만료되었습니다. 새 검증을 요청하세요.")
-        all_cases = json.loads(gzip.decompress(object_storage.read_bytes(payload["base_bundle_key"])))['testcases']
-        remaining = [c for c in all_cases if c['display_order'] not in excluded]
+        all_cases = small_stored_bundle(base_key) if base_key else None
+        remaining = [c for c in payload["testcases"] if c['display_order'] not in excluded]
         if len(remaining) != parent.testcase_count - 1:
             raise AppError(409, "editor_judge_snapshot_changed", "보관된 테스트 자료의 개수가 다릅니다.")
-        key = "editor-judge/" + account.account_id + "/variants/" + operation + "-" + fingerprint + ".json.gz"
-        object_storage.write_bytes(key, gzip.compress(json.dumps({"testcases": remaining}, ensure_ascii=False).encode(), mtime=0), "application/gzip")
+        key = "editor-judge/" + account.account_id + "/variants/" + operation + "-" + fingerprint + ".json.gz" if all_cases is not None else None
+        if key:
+            bundled_remaining = [c for c in all_cases if c['display_order'] not in excluded]
+            if {c['display_order'] for c in bundled_remaining} != {c['display_order'] for c in remaining}:
+                raise AppError(409, "editor_judge_snapshot_changed", "보관된 테스트 자료가 다릅니다.")
+            object_storage.write_bytes(key, gzip.compress(json.dumps({"catalog_id": CATALOG_ID,
+                "catalog_digest": CATALOG_DIGEST, "testcases": bundled_remaining}, ensure_ascii=False).encode(), mtime=0), "application/gzip")
         payload["bundle_key"], payload["excluded_orders"] = key, sorted(excluded)
         payload["testcases"] = [c for c in payload["testcases"] if c["display_order"] != failed]
         row = Run(operation_key=operation, owner_id=account.account_id, dataset_key=parent.dataset_key,
                   project_id=parent.project_id, fingerprint=fingerprint, testcase_count=len(remaining),
-                  payload=payload, storage_keys=[key])
+                  payload=payload, storage_keys=[key] if key else [])
         db.add(row)
         try:
             db.commit()
@@ -354,7 +409,8 @@ def resume(email, parent_id, operation_id):
             existing = db.scalar(select(Run).where(Run.operation_key == operation))
             if existing and existing.fingerprint == fingerprint:
                 return public_run(existing)
-            object_storage.delete(key)
+            if key:
+                object_storage.delete(key)
             raise AppError(409, "editor_judge_request_changed", "같은 채점 요청의 자료가 변경되었습니다.")
         return public_run(row)
 
@@ -428,7 +484,9 @@ def claim_jobs(node_id, node_secret, max_count, session_factory=None):
         if not valid_node_credential(node, node_secret):
             raise ValueError("node secret invalid")
         cutoff = now_utc() - timedelta(seconds=settings.judge_lease_timeout_seconds)
-        expired = db.scalars(select(Run).where(Run.status.in_(RUNNING), Run.leased_at < cutoff).with_for_update(skip_locked=True)).all()
+        expired = db.scalars(select(Run).where(Run.status.in_(RUNNING), Run.leased_at < cutoff,
+            Run.payload["catalog_id"].as_string() == CATALOG_ID,
+            Run.payload["catalog_digest"].as_string() == CATALOG_DIGEST).with_for_update(skip_locked=True)).all()
         for row in expired:
             row.status = "waiting" if row.attempts < 3 else "system_error"
             row.assigned_node_id = row.lease_token = row.leased_at = None
@@ -446,6 +504,7 @@ def claim_jobs(node_id, node_secret, max_count, session_factory=None):
             db.commit()
             return []
         query = select(Run).where(Run.status == "waiting")
+        query = query.where(Run.payload["catalog_id"].as_string() == CATALOG_ID, Run.payload["catalog_digest"].as_string() == CATALOG_DIGEST)
         if RUNTIME_CAPABILITY not in (node.execution_capabilities or []):
             query = query.where(Run.payload["language"].as_string().not_in(NEW_LANGUAGES))
         if FULL_VERIFICATION not in (node.execution_capabilities or []):
@@ -464,6 +523,7 @@ def claim_jobs(node_id, node_secret, max_count, session_factory=None):
             payload = row.payload
             jobs.append({
                 "judge_job_id": row.run_id, "lease_token": row.lease_token,
+                **assignment_profile(payload["language"]),
                 "submission": {"submission_id": row.run_id, "submission_kind": "editor_verification", "language": payload["language"], "source_code": payload["source_code"]},
                 "collect_all_results": bool(payload.get("collect_all_results")),
                 "scoring_mode": payload.get("scoring_mode", "icpc"),
@@ -473,7 +533,7 @@ def claim_jobs(node_id, node_secret, max_count, session_factory=None):
                 # references so a download failure cannot become a no-test AC.
                 "testcases": [{**c, "input_url": object_storage.internal_presigned_get_url(c["input_storage_key"]),
                                "output_url": object_storage.internal_presigned_get_url(c["output_storage_key"])} for c in payload["testcases"]],
-                "bundle_url": object_storage.internal_presigned_get_url(payload["bundle_key"]),
+                **({"bundle_url": object_storage.internal_presigned_get_url(payload["bundle_key"])} if payload.get("bundle_key") else {}),
                 "package_files": [{**r, "asset_id": r["sha256"], "url": object_storage.internal_presigned_get_url(r["storage_key"])} for r in payload["resources"]],
             })
         db.commit()
@@ -558,6 +618,7 @@ def update(run_id, node_secret, lease_token, *, result=None, status=None, curren
         node = db.get(JudgeNodeRow, row.assigned_node_id) if row.assigned_node_id else None
         if not valid_node_credential(node, node_secret):
             raise ValueError("node secret invalid")
+        assert_assignment_profile(row.payload, row.payload.get("language"))
         if not row.lease_token or not hmac.compare_digest(row.lease_token.encode(), lease_token.encode()):
             raise ValueError("lease mismatch")
         if result is not None and row.status not in ACTIVE:

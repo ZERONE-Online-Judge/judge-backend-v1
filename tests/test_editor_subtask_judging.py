@@ -9,7 +9,7 @@ from test_editor_judging import database, snapshot, submit, node, claim, report,
 def enable_subtasks(sessions, identity):
     with sessions() as db:
         row = db.get(JudgeNodeRow, identity)
-        row.execution_capabilities = [judging.SUBTASKS, judging.FULL_VERIFICATION, 'judge-zoj-runtime-v1']
+        row.execution_capabilities = [judging.SUBTASKS, judging.FULL_VERIFICATION, judging.RUNTIME_CAPABILITY]
         db.commit()
 
 

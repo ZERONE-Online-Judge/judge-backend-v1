@@ -3,6 +3,9 @@
 from pathlib import Path
 import os
 import secrets
+from playground_image import runner_image
+
+image = runner_image()
 
 root = Path(__file__).resolve().parent / "env"
 backend = root / "backend.env"
@@ -29,7 +32,7 @@ lines += ["VERIFICATION_PLAYGROUND_URL=http://playground-control:8090", prefix +
 backend.write_text("\n".join(lines) + "\n")
 controller = root / "playground.env"
 controller.write_text(
-    "PLAYGROUND_TOKEN=" + token + "\nPLAYGROUND_IMAGE=zoj-verification-playground:1\n"
+    "PLAYGROUND_TOKEN=" + token + "\nPLAYGROUND_IMAGE=" + image + "\n"
 )
 os.chmod(controller, 0o600)
 # The repository owner must be able to read the controller env on later deployments.

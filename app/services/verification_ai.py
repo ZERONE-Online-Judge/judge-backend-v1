@@ -1,10 +1,13 @@
+from __future__ import annotations
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
+from app.submission_catalog import metadata as language_metadata
+from app.source_limits import MAX_SOURCE_BYTES
 """Shared, versioned explanations for operator verification verdict mismatches.
 
 No model output executes code or changes a judge verdict. Only the background
 worker calls OpenAI; HTTP requests and judge result reporting never wait for it.
 """
 
-from __future__ import annotations
 
 import base64
 import hashlib
@@ -39,7 +42,6 @@ from app.settings import settings
 
 PROMPT_VERSION = "verification-review-v1"
 PENDING = {"waiting", "preparing", "judging"}
-MAX_SOURCE_BYTES = 1024 * 1024
 
 
 def enabled():
@@ -118,6 +120,7 @@ def context_metadata(db, problem, active_set, cases):
         .order_by(ProblemAssetRow.created_at, ProblemAssetRow.asset_id)
     ).all()
     return {
+        "catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST,
         "contest_id": problem.contest_id,
         "problem_id": problem.problem_id,
         "problem": {
@@ -129,6 +132,7 @@ def context_metadata(db, problem, active_set, cases):
                 "time_limit_ms",
                 "memory_limit_mb",
                 "language_resource_limits",
+                "allowed_languages",
             )
         },
         "testcase_version": active_set.version if active_set else None,
@@ -156,6 +160,7 @@ def context_metadata(db, problem, active_set, cases):
                 "sha256": a.sha256,
                 "size": a.file_size,
                 "mime_type": a.mime_type,
+                "source_language": a.source_language,
             }
             for a in assets
             if "/verification-solutions/" not in a.storage_key
@@ -291,7 +296,7 @@ def list_runs(cid, pid):
                     "expected_status": run.expected_status,
                     "execution": execution,
                     "snapshot_available": bool(run.context_hash),
-                    "submission": {name: getattr(submission, name) for name in fields},
+                    "submission": {**{name: getattr(submission, name) for name in fields}, **language_metadata(submission)},
                     "stale": bool(run.context_hash and run.context_hash != current),
                     "analysis": _analysis_data(analysis),
                 }
@@ -357,6 +362,7 @@ def _queue(db, run, submission):
         flags=re.M,
     )
     evidence = {
+        **language_metadata(submission),
         "source_code": submission.source_code,
         "language": submission.language,
         "expected_status": run.expected_status,

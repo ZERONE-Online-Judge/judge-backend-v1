@@ -1,6 +1,8 @@
 """Bounded task-control tools; only public plans and evidence, not hidden reasoning."""
 
 from app.services import verification_ai as ai
+from app.submission_catalog import metadata as submission_catalog_metadata
+from app.judge_catalog import PROFILES, CATALOG_ID, CATALOG_DIGEST
 from app.services import verification_agent_tools as caps
 
 
@@ -43,16 +45,12 @@ def handle(row, context, state, files, name, args):
                 raise caps.ToolError(
                     "채점 기록의 소스·로그 조회는 작업당 최대 4개입니다."
                 )
-            suffix = {
-                "cpp17": "cpp",
-                "c99": "c",
-                "python313": "py", "python311": "py",
-                "java8": "java", "pypy3": "py", "kotlin": "kt",
-            }.get(submission.language, "txt")
+            suffix = PROFILES.get(submission.language, {}).get("sourceExtension", ".txt").lstrip(".")
             extra[prefix + "source"] = {
                 "category": "reference",
                 "name": f"{submission.submission_id}.{suffix}",
                 "text": submission.source_code,
+                "language": submission.language,
             }
             extra[prefix + "diagnostics"] = {
                 "category": "document",
@@ -64,6 +62,7 @@ def handle(row, context, state, files, name, args):
             return {
                 "file_ids": [prefix + "source", prefix + "diagnostics"],
                 "status": submission.status,
+                **submission_catalog_metadata(submission),
                 "failed_testcase_order": submission.failed_testcase_order,
                 "runtime_ms": submission.runtime_ms,
                 "memory_kb": submission.memory_kb,

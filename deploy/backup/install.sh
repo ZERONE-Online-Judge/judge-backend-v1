@@ -66,7 +66,7 @@ os.chmod(password, 0o600)
     'app_root': '/home/zoj/zerone-online-judge', 'state_dir': '/var/lib/zoj-backup',
     'origin_lv': origin['lv_path'].strip(), 'origin_uuid': origin['lv_uuid'].strip(),
     'volume_group': origin['vg_name'].strip(), 'origin_name': origin['lv_name'].strip(),
-    'extra_images': ['zoj-verification-playground:1'],
+    'extra_images': [],  # The live playground runner is discovered at capture.
     'system_paths': ['/etc/docker', '/etc/nginx', '/etc/systemd/system', '/etc/cron.d',
                      '/etc/fstab', '/etc/netplan', '/etc/ssh', '/etc/ufw', '/etc/default',
                      '/etc/sysctl.conf', '/etc/sysctl.d', '/etc/hostname', '/etc/hosts',

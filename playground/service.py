@@ -18,8 +18,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 
+import importlib.util
+_catalog_spec=importlib.util.spec_from_file_location("judge_catalog", Path(__file__).with_name("judge_catalog.py"))
+_catalog=importlib.util.module_from_spec(_catalog_spec)
+_catalog_spec.loader.exec_module(_catalog)
+CATALOG_ID, CATALOG_DIGEST = _catalog.CATALOG_ID, _catalog.CATALOG_DIGEST
+
+
 TOKEN = os.environ.get("PLAYGROUND_TOKEN", "")
-IMAGE = os.environ.get("PLAYGROUND_IMAGE", "zoj-verification-playground:1")
+IMAGE = os.environ.get("PLAYGROUND_IMAGE", "zoj-verification-playground:catalog-" + CATALOG_DIGEST[:24])
 CACHE = Path("/results")
 LOCK = threading.Lock()
 SLOTS = threading.BoundedSemaphore(
@@ -70,6 +77,9 @@ def ready(client):
     result = client.get("/images/" + IMAGE + "/json")
     if result.status_code != 200:
         raise ValueError("플레이그라운드 실행 이미지를 먼저 빌드하세요.")
+    labels = result.json().get("Config", {}).get("Labels") or {}
+    if labels.get("org.zoj.judge.catalog.digest") != CATALOG_DIGEST:
+        raise ValueError("플레이그라운드 언어 카탈로그가 일치하지 않습니다.")
 
 
 def create_spec():
@@ -91,7 +101,7 @@ def create_spec():
             "SecurityOpt": ["no-new-privileges:true"],
             "ShmSize": 8 * 1024 * 1024,
             "Tmpfs": {
-                "/workspace": "rw,exec,nosuid,nodev,size=32m,mode=0755",
+                "/workspace": "rw,exec,nosuid,nodev,size=256m,mode=0755",
                 "/tmp": "rw,nosuid,nodev,size=32m,mode=1777",
             },
             "LogConfig": {
@@ -141,6 +151,7 @@ def execute(job):
 
 
 def _execute(job):
+    _catalog.assert_assignment_profile(job)
     ident = job.get("request_id")
     if (
         not isinstance(ident, str)
@@ -269,6 +280,7 @@ def _execute(job):
                 raise ValueError("읽기 전용 파일 보호 검사 실패")
             result["runtime"] = "gvisor"
             result["network"] = "disabled"
+            result.update(_catalog.bundle_profile())
             # Atomic checkpoint; retries after a network loss reuse exactly this result.
             temp = CACHE / (ident + ".tmp")
             temp.write_text(
@@ -302,7 +314,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with docker_client() as client:
                 ready(client)
-            self.reply(200, {"ready": True, "runtime": "gvisor"})
+            self.reply(200, {"ready": True, "runtime": "gvisor", "catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST})
         except Exception:
             self.reply(
                 503,

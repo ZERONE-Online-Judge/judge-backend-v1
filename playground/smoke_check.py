@@ -9,6 +9,7 @@ import sys
 from uuid import uuid4
 
 import service
+from judge_catalog import PROFILES, bundle_profile
 import atexit
 import shutil
 import tempfile
@@ -21,6 +22,7 @@ atexit.register(lambda: shutil.rmtree(service.CACHE, ignore_errors=True))
 def run(command, files=None, seconds=10, readonly=None):
     return service.execute(
         {
+            **bundle_profile(),
             "request_id": hashlib.sha256(uuid4().bytes).hexdigest(),
             "command": command,
             "files": {
@@ -31,6 +33,14 @@ def run(command, files=None, seconds=10, readonly=None):
             "readonly": readonly or [],
         }
     )
+
+
+def probe_plan(role, language, source):
+    profile = PROFILES[language]
+    replacements = {'source': source, 'output': './' + role + '.bin'}
+    return {'path': source, 'language': language,
+            'compile': [part.format(**replacements) for part in profile['compile']],
+            'run': [part.format(**replacements) for part in profile['run']]}
 
 
 original = run(
@@ -140,6 +150,7 @@ print(
 
 restored = service.execute(
     {
+        **bundle_profile(),
         "request_id": hashlib.sha256(uuid4().bytes).hexdigest(),
         "files": cpp["files"],
         "executables": cpp["executables"],
@@ -159,6 +170,7 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 url = "http://127.0.0.1:" + str(server.server_port)
 assert httpx.post(url + "/execute", json={}).status_code == 403
 payload = {
+    **bundle_profile(),
     "request_id": hashlib.sha256(uuid4().bytes).hexdigest(),
     "command": "date +%s%N",
     "files": {},
@@ -236,8 +248,8 @@ probe_files = {
     "checks/check.py": driver,
     "checks/config.json": json.dumps(
         {
-            "validator": {"path": "validator.cpp", "language": "cpp17"},
-            "reference": {"path": "reference.py", "language": "python313"},
+            "validator": probe_plan('validator', 'cpp17', 'validator.cpp'),
+            "reference": probe_plan('reference', 'python313', 'reference.py'),
         }
     ),
     "checks/validator.cpp": "#include <iostream>\nint main(){int a,b;if(!(std::cin>>a>>b))return 1;return (a>=0 && b>=0)?0:1;}",

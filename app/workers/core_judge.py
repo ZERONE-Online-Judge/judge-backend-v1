@@ -1,3 +1,5 @@
+from app.judge_catalog import CATALOG_CAPABILITY, assignment_profile
+from app.submission_catalog import require_current as require_current_catalog
 """Persist Contest handoffs without forwarding product-owned storage URLs."""
 
 import hashlib
@@ -30,7 +32,7 @@ from app.settings import settings
 
 LOGGER = logging.getLogger(__name__)
 NODE = core_judge_status.RELAY_NODE_NAME
-CAPABILITIES = ["judge-zoj-runtime-v1", "judge-icpc-languages-v1", editor_judging.FULL_VERIFICATION,
+CAPABILITIES = [CATALOG_CAPABILITY, "judge-zoj-runtime-v1", "judge-icpc-languages-v1", editor_judging.FULL_VERIFICATION,
                 editor_judging.SUBTASKS, verification_execution.CAPABILITY]
 CHUNK_BYTES = 1024 * 1024
 PREPARATION_WORKERS = 2
@@ -271,11 +273,11 @@ def materialize(assignment, client, *, warm_missing=False):
     for case in cases:
         for name in ("input", "output"):
             case.pop(name + "_url", None)
-            if not bundled and not isinstance(case.get(name + "_text"), str):
+            if not isinstance(case.get(name + "_text"), str):
                 case[name + "_url"] = client.upload(case[name + "_storage_key"], case.get(name + "_sha256"))
     for asset in job.get("package_files", []):
         asset.pop("url", None)
-        if not bundled and "inline_bytes_b64" not in asset:
+        if "inline_bytes_b64" not in asset:
             asset["url"] = client.upload(asset["storage_key"], asset.get("sha256"))
     return job
 
@@ -293,10 +295,15 @@ def apply_result(job_id, secret, lease, evidence, *, core_attempt=None):
 def send_assignment(node_id, secret, entry, client, original):
     job_id, dispatch_id, lease, queue = entry
     try:
+        try:
+            require_current_catalog(original.get("submission", {}))
+        except Exception:
+            forget(dispatch_id)
+            return None
         assignment = materialize(original, client, warm_missing=queue == "normal")
-        capabilities = []
-        if assignment.get("submission", {}).get("language") in {"python311", "python313", "pypy3", "kotlin"}:
-            capabilities.append("judge-zoj-runtime-v1")
+        capabilities = [CATALOG_CAPABILITY]
+        language = assignment.get("submission", {}).get("language")
+        assignment.update(assignment_profile(language))
         if assignment.get("scoring_mode") == "ioi":
             capabilities.append(editor_judging.SUBTASKS)
         elif assignment.get("collect_all_results"):

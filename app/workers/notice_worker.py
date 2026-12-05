@@ -7,6 +7,7 @@ from app.services.log_retention import cleanup_expired_logs
 from app.services.notifications import cleanup_expired_notifications
 from app.services.auth_cleanup import cleanup_expired_auth
 from app.services.editor_judging import maintenance as cleanup_editor_judging
+from app.services.package_operation_cleanup import recover as cleanup_package_operations
 from app.services.discord_webhooks import process_next as deliver_discord_question
 from app.services.discord_schedule import process_next as deliver_discord_schedule
 from app.services.discord_schedule import stage_due as stage_discord_schedule
@@ -72,6 +73,17 @@ async def run_forever() -> None:
         await asyncio.sleep(settings.notice_worker_poll_interval_seconds)
 
 
+async def run_package_cleanup() -> None:
+    # A slow/unavailable Core must not hold the emergency-notice loop or
+    # Discord delivery. One pass/thread is outstanding at a time.
+    while True:
+        try:
+            await asyncio.to_thread(cleanup_package_operations)
+        except Exception as exc:
+            print(f"[notice-worker] Package operation cleanup failed: {type(exc).__name__}", flush=True)
+        await asyncio.sleep(60)
+
+
 async def run_discord_forever(work: Callable[[], bool | None], label: str, poll_interval: float) -> None:
     while True:
         try:
@@ -87,6 +99,7 @@ async def run_notice_and_discord() -> None:
     schedule_poll_interval = min(poll_interval, 2.0)
     async with asyncio.TaskGroup() as workers:
         workers.create_task(run_forever())
+        workers.create_task(run_package_cleanup())
         workers.create_task(run_discord_forever(deliver_discord_question, "question delivery", poll_interval))
         workers.create_task(run_discord_forever(stage_discord_schedule, "schedule staging", schedule_poll_interval))
         workers.create_task(run_discord_forever(deliver_discord_schedule, "schedule delivery", schedule_poll_interval))

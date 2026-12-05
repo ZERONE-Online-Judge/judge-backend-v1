@@ -1,3 +1,4 @@
+from app.judge_catalog import assignment_profile
 """Retry progress is descriptive, authenticated, and never a second testcase."""
 from datetime import timedelta
 from types import SimpleNamespace
@@ -67,7 +68,7 @@ def test_rejudging_candidate_phase_is_independent_and_clears_after_result():
 def test_editor_run_phase_uses_existing_counts_and_clears_on_final_result(database, leased):
     with database() as db:
         db.add(EditorJudgeRunRow(run_id="editor", operation_key="operation", owner_id="owner", project_id="project",
-            fingerprint="f", payload={"runtime_revision": "runtime", "bundle_key": "same", "base_bundle_key": "same", "testcases": [{"display_order": 1}, {"display_order": 2}]},
+            fingerprint="f", payload={**assignment_profile("cpp17"), "language":"cpp17", "runtime_revision": "runtime", "bundle_key": "same", "base_bundle_key": "same", "testcases": [{"display_order": 1}, {"display_order": 2}]},
             storage_keys=[], status="judging", testcase_count=2, progress_current=1, assigned_node_id=leased.judge_node_id,
             lease_token="editor-lease", leased_at=now_utc()))
         db.commit()
@@ -108,7 +109,7 @@ def test_timing_evidence_rejects_unbounded_or_ambiguous_measurements(extra):
 def test_editor_full_suite_persists_retry_measurements_and_same_result_is_idempotent(database, leased):
     with database() as db:
         db.add(EditorJudgeRunRow(run_id="measured", operation_key="measured-operation", owner_id="owner", project_id="project",
-            fingerprint="f", payload={"runtime_revision": "runtime", "bundle_key": "same", "base_bundle_key": "same",
+            fingerprint="f", payload={**assignment_profile("cpp17"), "language":"cpp17", "runtime_revision": "runtime", "bundle_key": "same", "base_bundle_key": "same",
                 "collect_all_results": True, "testcases": [{"display_order": 1}]},
             storage_keys=[], status="judging", testcase_count=1, progress_current=0, assigned_node_id=leased.judge_node_id,
             lease_token="measured-lease", leased_at=now_utc()))

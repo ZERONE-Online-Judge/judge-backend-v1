@@ -21,6 +21,7 @@ x-api-service: &api-service
   volumes:
     - ${FRONTEND_DIST_PATH:-../../frontend/dist}:/frontend:ro
     - ./env/editor-tls:/editor-certs:ro
+    - package_operations:/var/lib/zoj-package-operations
   depends_on:
     migrate:
       condition: service_completed_successfully
@@ -73,6 +74,7 @@ services:
       DATABASE_POOL_SIZE: ${API_DATABASE_POOL_SIZE:-3}
       API_THREADPOOL_TOKENS: ${API_THREADPOOL_TOKENS:-6}
       API_MAX_INFLIGHT_REQUESTS: ${API_MAX_INFLIGHT_REQUESTS:-32}
+      PACKAGE_OPERATION_ROOT: /var/lib/zoj-package-operations
       RELEASE_COLOR: blue
       RELEASE_VERSION: ${RELEASE_VERSION:-local}
       DATABASE_STATEMENT_TIMEOUT_MS: ${API_DATABASE_STATEMENT_TIMEOUT_MS:-10000}
@@ -85,6 +87,7 @@ services:
       DATABASE_POOL_SIZE: ${API_DATABASE_POOL_SIZE:-3}
       API_THREADPOOL_TOKENS: ${API_THREADPOOL_TOKENS:-6}
       API_MAX_INFLIGHT_REQUESTS: ${API_MAX_INFLIGHT_REQUESTS:-32}
+      PACKAGE_OPERATION_ROOT: /var/lib/zoj-package-operations
       RELEASE_COLOR: green
       RELEASE_VERSION: ${RELEASE_VERSION:-local}
       DATABASE_STATEMENT_TIMEOUT_MS: ${API_DATABASE_STATEMENT_TIMEOUT_MS:-10000}
@@ -180,9 +183,13 @@ services:
     build:
       context: ..
     command: ["python", "-m", "app.workers.notice_worker"]
+    volumes:
+      - package_operations:/var/lib/zoj-package-operations
     env_file:
       - ./env/backend.env
-    environment: *database-pool
+    environment:
+      <<: *database-pool
+      PACKAGE_OPERATION_ROOT: /var/lib/zoj-package-operations
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -279,6 +286,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  package_operations:
   postgres_data:
   redis_data:
   minio_data:

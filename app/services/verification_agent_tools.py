@@ -24,6 +24,8 @@ from app.orm_models import (
     VerificationTrialRow as Trial,
 )
 from app.services import verification_ai as ai
+from app.submission_catalog import metadata as submission_catalog_metadata
+from app.judge_catalog import PROFILES, CATALOG_ID, CATALOG_DIGEST
 from app.services import judge_performance
 from app.services.storage import object_storage
 from app.settings import settings
@@ -61,6 +63,7 @@ def make_manifest(context, evidence, references):
             "category": "code",
             "name": "원본 검증 코드",
             "text": evidence["source_code"],
+            "language": evidence.get("language"),
         },
         "diagnostics": {
             "category": "document",
@@ -131,6 +134,7 @@ def references(db, row):
             sha256=a.sha256,
             size=a.file_size,
             mime_type=a.mime_type,
+            source_language=a.source_language,
         )
         for a in db.scalars(
             select(ProblemAssetRow)
@@ -226,20 +230,12 @@ def artifact(state, files, artifact_id, language):
         return entry["source"], entry["language"]
     if files.get(artifact_id, {}).get("category") == "reference":
         name = files[artifact_id]["name"].lower()
-        lang = next(
-            (
-                lang
-                for suffix, lang in (
-                    (".cpp", "cpp17"),
-                    (".cc", "cpp17"),
-                    (".py", "python311"),
-                    (".java", "java8"), (".kt", "kotlin"),
-                    (".c", "c99"),
-                )
-                if name.endswith(suffix)
-            ),
-            None,
-        )
+        registered = files[artifact_id].get("language") or files[artifact_id].get("source_language")
+        lang = registered if registered in PROFILES else next(
+            (lang for suffix,lang in ((".cpp","cpp17"),(".cc","cpp17"),(".cxx","cpp17"),
+             (".c","c99"),(".py","python311"),(".java","java21"),(".kt","kotlin"),
+             (".js","javascript"),(".ts","typescript"),(".cs","csharp"),(".go","go"),(".rs","rust2024"))
+             if name.endswith(suffix)), None)
         if not lang:
             raise ToolError("이 참조 코드의 언어는 자동 실행을 지원하지 않습니다.")
         raw = file_bytes(files, artifact_id)
@@ -319,6 +315,7 @@ def trial_result(db, trial):
             hashlib.sha256(sub.source_code.encode()).hexdigest() if sub else None
         ),
         "language": sub.language if sub else None,
+        **(submission_catalog_metadata(sub) if sub else {}),
     }
 
 
@@ -359,7 +356,7 @@ def run_code(row, state, files, context, artifact_id, orders, probe=None):
             "expected_output_source": "AI hypothesis",
             "validator_checked": False,
         }
-    key = ai.digest([row.analysis_id, row.context_hash, code, language, chosen, probe])
+    key = ai.digest([row.analysis_id, row.context_hash, code, language, chosen, probe, CATALOG_ID, CATALOG_DIGEST])
     with ai.SessionLocal() as db:
         # Serialize the small scheduling transaction across worker replicas.
         if db.bind.dialect.name == "postgresql":
@@ -391,6 +388,8 @@ def run_code(row, state, files, context, artifact_id, orders, probe=None):
             raise ToolError(
                 "문제·테스트 자료가 변경되었습니다. 이전 버전으로 추가 실행하지 않습니다. 다시 채점하세요."
             )
+        from app.source_limits import require_source_size
+        require_source_size(code)
         submission_id = str(uuid4())
         sub = SubmissionRow(
             submission_id=submission_id,
@@ -517,5 +516,6 @@ def inspect_judge(context):
             "performance_reference": judge_performance.reference(),
             "performance_evidence_file": "judge-performance",
             "agent_versions": sorted({n.agent_version for n in nodes}),
+            "language_catalog": {"catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST, "profiles": list(PROFILES.values())},
             "policy": "기존 isolate 샌드박스 및 동일 checker 사용. 언어/케이스 재정의 우선. 기본 Java 시간*2+1000ms, 메모리*2+16MB, Python 시간*3+2000ms, 메모리*2+32MB. BOM/NBSP 정규화. checker 인수: 입력, 참가자 출력, 정답 출력. validator 소스는 조회 가능하나 추가 제출에서 별도 실행하지 않음.",
         }

@@ -1,3 +1,4 @@
+from app.judge_catalog import assignment_profile, runtime_profile_id
 import pytest
 from pydantic import ValidationError
 from app.language_limits import effective_limits, agent_problem
@@ -37,9 +38,11 @@ def test_editor_snapshot_retains_limits_and_rejects_unknown_languages():
            "source":{"name":"a.py","language":"pypy3","sha256":"d"*64},"time_limit_ms":1000,"memory_limit_mb":256,
            "testcases":[{"index":1,"input_sha":"e"*64,"answer_sha":"f"*64}],"resources":[{"name":"check.cpp","role":"checker","sha256":"a"*64}],
            "language_resource_limits":{"pypy3":{"disable_auto_adjustment":True,"time_limit_ms":700}}}
+    value.update(assignment_profile("pypy3"))
+    value["resources"][0].update(source_language="cpp17",runtime_profile_id=runtime_profile_id("cpp17"))
     parsed=Snapshot.model_validate(value)
     assert parsed.language_resource_limits["pypy3"].disable_auto_adjustment
-    value["language_resource_limits"]={"cpp20":{"time_limit_ms":700}}
+    value["language_resource_limits"]={"ruby":{"time_limit_ms":700}}
     with pytest.raises(ValidationError): Snapshot.model_validate(value)
 
 

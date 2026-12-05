@@ -1,3 +1,4 @@
+from app.judge_catalog import CATALOG_CAPABILITY
 """Contest owns its score and staged-rejudge state after Core execution."""
 
 import base64
@@ -206,7 +207,7 @@ def test_core_verification_evidence_follows_the_active_attempt(context, bridge, 
     relay.reconcile(node, SECRET, entry, client)
     job_id = entry.dispatch_id
     capability = "zoj-judge-full-v1" if scoring_mode == "icpc" else "zoj-judge-subtasks-v1"
-    assert fake.assignments[job_id]["required_capabilities"] == [capability]
+    assert fake.assignments[job_id]["required_capabilities"] == [CATALOG_CAPABILITY, capability]
     assert fake.assignments[job_id]["queue"] == "bulk"
     assert "warm_on_missing_bundle" not in fake.assignments[job_id]["assignment"]
     assert all(item["input_url"].startswith("artifact://") for item in fake.assignments[job_id]["assignment"]["testcases"])
@@ -357,7 +358,10 @@ def test_core_claim_only_persists_references_and_warms_once(context, bridge, mon
     relay.reconcile(node, SECRET, entry, client)
     bundled = fake.assignments[entry.dispatch_id]["assignment"]
     assert bundled["bundle_url"].startswith("artifact://")
-    assert all("input_url" not in case and "output_url" not in case for case in bundled["testcases"])
+    # A bundle is optional: the agent can decline oversized decompressed JSON
+    # and still execute the original independently hashed testcase objects.
+    assert all(case['input_url'].startswith('artifact://') and case['output_url'].startswith('artifact://')
+               for case in bundled['testcases'])
     assert not store.claim_bundle_warm_jobs()
 
 

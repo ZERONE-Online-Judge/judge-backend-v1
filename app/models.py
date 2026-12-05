@@ -288,6 +288,12 @@ class Submission(BaseModel):
     submitted_by_title: str | None = None
     submitted_by_email: str | None = None
     language: str
+    language_catalog: str = "legacy-v1"
+    language_catalog_digest: str | None = None
+    runtime_profile_id: str | None = None
+    legacy_language: bool = True
+    rejudge_allowed: bool = False
+    rejudge_unavailable_reason: str | None = "legacy_submission_immutable"
     source_code: str
     scoring_mode: Literal["icpc", "ioi"] = "icpc"
     score: int | None = None

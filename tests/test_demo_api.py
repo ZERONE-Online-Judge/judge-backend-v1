@@ -1,3 +1,4 @@
+from app.judge_catalog import CATALOG_CAPABILITY
 import os
 import base64
 import hashlib
@@ -45,7 +46,7 @@ def patch_with_change_notice(path, **kwargs):
 
 
 def register_judge_node(*, json):
-    json = {"execution_capabilities": ["judge-zoj-runtime-v1"], "execution_revision": "runtime-v1", **json}
+    json = {"execution_capabilities": ["judge-zoj-runtime-v1", CATALOG_CAPABILITY], "execution_revision": "runtime-v1", **json}
     # Provision through the administrator path before testing agent reconnect.
     if not any(n.node_name == json["node_name"] for n in store.judge_nodes.values()):
         store.provision_node(json["node_name"], json["node_secret"], json.get("total_slots", 10))
@@ -1206,7 +1207,49 @@ def test_storage_proxy_put_and_get_local_object():
     assert get.text == "hello"
 
 
-def test_operator_creates_verified_testcase_set_from_in_out_files():
+
+@pytest.fixture
+def package_opaque_runtime(monkeypatch):
+    """API semantics fixture; real isolation/toolchain execution has staging proof.
+
+    Keep the original validator/checker assertions and actual uploaded bytes,
+    but run these fixed trusted Python snippets in a restricted in-memory Core
+    double instead of invoking a compiler/interpreter on the API host.
+    """
+    import builtins
+    from io import StringIO
+    from types import SimpleNamespace
+    from app.judge_catalog import runtime_profile_id
+    from app.services import package_execution
+    calls = []
+    def execute(config, files):
+        assert config["language_profile_id"] == runtime_profile_id("python311")
+        source = files["Main.py"][0].decode("utf-8")
+        calls.append(config["compile_language"])
+        outcome = {"status":"ok", "exit_code":0, "stderr":"", "output_base64":"", "artifacts":{}}
+        try:
+            compiled = compile(source,"Main.py","exec")
+            if config["compile_language"] is None:
+                command = config["command"]
+                main = command.index("Main.py")
+                fake_sys = SimpleNamespace(argv=command[main:], stdin=StringIO(files[".input"][0].decode()))
+                def local_import(name, *args, **kwargs):
+                    assert name == "sys", "Only the fixed fixture's sys import is supported"
+                    return fake_sys
+                def local_open(name, mode="r", *args, **kwargs):
+                    assert mode == "r"
+                    return StringIO(files[name][0].decode())
+                safe = {**vars(builtins), "__import__":local_import, "open":local_open}
+                exec(compiled, {"__builtins__":safe})
+        except (AssertionError, SyntaxError, ValueError) as error:
+            outcome.update(exit_code=1, stderr=str(error))
+        return outcome
+    monkeypatch.setattr(package_execution,"execute",execute)
+    yield
+    assert calls and any(language is None for language in calls)
+
+
+def test_operator_creates_verified_testcase_set_from_in_out_files(package_opaque_runtime):
     contest_id = first_contest_id()
     set_contest_mutable(contest_id)
     operator = staff_tokens("test4@zoj.com")
@@ -1373,7 +1416,7 @@ def test_operator_can_delete_testcase_and_testcase_set():
     assert all(item["testcase_set_id"] != testcase_set_id for item in listed.json()["data"])
 
 
-def test_operator_package_status_and_zip_testcase_import():
+def test_operator_package_status_and_zip_testcase_import(package_opaque_runtime):
     contest_id = first_contest_id()
     set_contest_mutable(contest_id)
     operator = staff_tokens("test4@zoj.com")
@@ -1468,7 +1511,7 @@ def test_operator_package_status_and_zip_testcase_import():
     assert warmed.json()["data"]["queue"]["status"] in {"pending", "running", "succeeded"}
 
 
-def test_package_status_does_not_require_checker_when_testcases_exist():
+def test_package_status_does_not_require_checker_when_testcases_exist(package_opaque_runtime):
     contest_id = first_contest_id()
     operator = staff_tokens("test4@zoj.com")
     suffix = uuid4().hex[:8]

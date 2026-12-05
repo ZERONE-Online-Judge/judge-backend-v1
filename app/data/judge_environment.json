@@ -1,7 +1,7 @@
 {
-  "version": "zoj-judge-environment-2026-12-04-v3",
-  "as_of": "2026-12-04",
-  "source": "Read-only pve01 host/DMI, persistent judge CPU policy and live Core/agent inspection",
+  "version": "zoj-judge-environment-2026-12-05-v4",
+  "as_of": "2026-12-05",
+  "source": "Actual14GiB fleet RAM receipt + fresh PVE core/2GHz policies + independently audited v4 current-catalog single execution",
   "host": {
     "cpu_model": "AMD EPYC 7452 32-Core Processor",
     "cpu_sockets": 2,
@@ -23,7 +23,7 @@
     "planned_count": 12,
     "transition": "12대 운영",
     "vcpus_per_agent": 4,
-    "memory_gib_per_agent": 8,
+    "memory_gib_per_agent": 14,
     "submission_slots_per_agent": 1,
     "planned_submission_slots": 12,
     "actual_count": 12,
@@ -34,16 +34,16 @@
     "12대·12제출 슬롯의 구성 스냅샷입니다. 실제 온라인 에이전트와 배정 가능한 슬롯은 live judge status에서 별도로 확인합니다.",
     "각 채점 VM은 두 물리 코어의 SMT 형제 스레드 네 개에 고정되어 있고, 제출별 두 테스트를 서로 다른 물리 코어에서 실행합니다. 각 제출의 테스트는 단일 스레드 프로그램 기준입니다.",
     "채점 전용 48스레드에 2.0GHz min/max와 부스트 비활성화를 호스트에서 검증했습니다. 서비스 VM 및 호스트 전체의 부스트를 끈 설정이 아닙니다.",
-    "VM 할당은 4 vCPU·8GiB, 에이전트 컨테이너 상한은 3 CPU·6GiB입니다. 이 수치를 풀이 하나의 시간·메모리 제한으로 해석하지 않습니다.",
-    "12제출 × 제출별 두 테스트로 테스트 실행은 최대 24개입니다. 준비·컴파일·테스트 수·큐별 배정 정책에 따라 실제 수는 줄어들고, 2000건 동시 접수는 2000개 프로세스의 동시 실행을 뜻하지 않습니다.",
+    "VM 할당은 4 vCPU·14GiB, 에이전트 컨테이너 상한은 3 CPU·12GiB입니다. 이 수치를 풀이 하나의 시간·메모리 제한으로 해석하지 않습니다.",
     "3초·1024MiB는 에이전트 fallback입니다. 테스트 재정의, 언어별 명시 제한, 문제 기본값과 언어 보정이 우선합니다. 출력은 stdout와 stderr 각각 128MiB이며 Core 아티팩트·결과 전송 한도와 다릅니다.",
     "DIMM 8개 × 32GiB 및 구성된 DDR4-2933 MT/s를 호스트 DMI로 조회했습니다. Linux MemTotal은 펌웨어·커널 예약으로 물리 256GiB보다 작습니다.",
-    "과거 Intel 장비·모의 에이전트·다른 슬롯 구성의 결과와 현재 실제 채점 큐 측정치를 섞지 않습니다. 실행 CPU 시간과 큐 대기·컴파일·전체 소요 시간도 구분합니다."
+    "과거 Intel 장비·모의 에이전트·다른 슬롯 구성의 결과와 현재 실제 채점 큐 측정치를 섞지 않습니다. 실행 CPU 시간과 큐 대기·컴파일·전체 소요 시간도 구분합니다.",
+    "단일 실측은 한 노드의2CPU·8GiB 부모에서 테스트마다1CPU를 사용했습니다. VM14GiB·운영배포12GiB 상한과 측정 부모8GiB를 구분합니다."
   ],
   "agent_configuration": {
     "source": "Running production agent configuration and matching registered runtime revisions",
     "container_cpus": 3,
-    "container_memory": "6g",
+    "container_memory": "12g",
     "submission_slots": 1,
     "testcases_parallel_per_submission": 2,
     "max_parallel_testcases_per_agent": 2,
@@ -57,32 +57,71 @@
     "container_cpuset": "0-2"
   },
   "runtime_verification": {
-    "agent_version": "0.3.5",
-    "runtime_probe_nodes": 12,
-    "gcc": "14.2.0",
-    "python": "3.11.17",
-    "java_runtime": [
-      "Temurin 21.0.12.1+1-LTS; Java sources compiled with --release 8"
-    ],
-    "guest_cpu_mhz": [],
-    "guest_clock_snapshot_is_not_host_frequency_trace": true,
-    "legacy_python": "3.13.16",
-    "pypy": "8.0.1 (Python 3.11.17)",
-    "kotlin": "1.9.24",
-    "isolate": "2.7",
-    "compiler_probe_evidence": "Direct version/source/resource probes on all twelve agents completed before timed measurement; native fingerprints and compiler versions are uniform. Combined Editor/native revisions were independently matched to Core registration and intentionally differ by node image identity.",
+    "agent_version": "0.4.0",
+    "runtime_probe_nodes": 1,
+    "scope": "Native current-catalog single measured node; live fleet registration and rollout verification are separate",
     "active_languages": [
       "c99",
+      "c11",
+      "c17",
+      "cpp14",
       "cpp17",
+      "cpp20",
+      "cpp23",
       "python311",
+      "python313",
+      "python314",
       "pypy3",
       "java8",
-      "kotlin"
+      "java17",
+      "java21",
+      "java25",
+      "kotlin",
+      "kotlin24",
+      "javascript",
+      "typescript",
+      "csharp",
+      "go",
+      "rust2024"
     ],
-    "legacy_languages": [
-      "python313"
-    ],
+    "legacy_languages": [],
+    "catalog_id": "boj-2026-12-v1",
+    "catalog_digest": "f9b6de58b8caffa279232ab5c5f485f193a40a188fbd73a7c9112a072991d7af",
+    "native_runtime_fingerprint": "52c82cde3e0096a8c724f2dbd3a61ab1b110227b10a3bf4441904527474f7aec",
+    "isolate": "2.7",
     "registered_nodes": 12,
-    "native_runtime_fingerprint": "37688d1dba330c95a6e129a45d2e8a1bea99d3986d369b7de85bf63e971f9ece"
+    "compiler_probe_evidence": "Actual22 profile compiler/standard sources passed; exact immutable toolchain catalog and current runtime fingerprint are pinned",
+    "versions": {
+      "c99": "GCC 11.1.0",
+      "c11": "GCC 11.1.0",
+      "c17": "GCC 11.1.0",
+      "cpp14": "G++ 11.1.0",
+      "cpp17": "G++ 11.1.0",
+      "cpp20": "G++ 11.1.0",
+      "cpp23": "G++ 14.2.0",
+      "python311": "3.11.17",
+      "python313": "3.13.1",
+      "python314": "3.14.10",
+      "pypy3": "7.3.17 / Python 3.10.14",
+      "java8": "OpenJDK 16.0.1 (Java 8 compatibility)",
+      "java17": "Temurin JDK 17.0.21.1+2",
+      "java21": "Temurin JDK 21.0.12.1+1",
+      "java25": "Temurin JDK 25.0.5.1+2",
+      "kotlin": "1.9.10 / OpenJDK 8u472-b08",
+      "kotlin24": "2.4.21 / Temurin JDK 21.0.12.1+1",
+      "javascript": "Node.js 16.13.1",
+      "typescript": "4.2.4 / Node.js 16.13.1",
+      "csharp": "C# 10 / .NET SDK 6.0.101",
+      "go": "1.25.1",
+      "rust2024": "rustc 1.90.0"
+    }
+  },
+  "measurement_configuration": {
+    "measured_nodes": 1,
+    "parent_cpus": 2,
+    "parent_memory_gib": 8,
+    "testcase_cpus": 1,
+    "requests_at_once": 1,
+    "memory_reservation_budget_mib": 6144
   }
 }

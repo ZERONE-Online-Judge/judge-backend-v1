@@ -9,12 +9,11 @@ import tempfile
 import re
 
 from app.models import ProblemAsset
+from app.checker_profiles import checker_metadata
 from app.services import upload_limits
 from app.services.package_builder import PackageBuildError, PreparedProgram, _prepare_program, _run_checker, _run_program, package_role, required_package_resources
 from app.services.storage import object_storage
 from app.services.store import store
-
-_EXECUTABLE_SOURCE_SUFFIXES = {".cpp", ".c", ".py", ".java"}
 
 
 @dataclass
@@ -174,11 +173,17 @@ def _latest_required(role_assets: dict[str, list[ProblemAsset]], role: str, all_
                 items = fallback_items
     if not items:
         raise PackageBuildError(f"{role} file is required.")
-    executable_items = [item for item in items if Path(item.original_filename).suffix.lower() in _EXECUTABLE_SOURCE_SUFFIXES]
+    def supported(item):
+        try:
+            checker_metadata(item.original_filename, item.source_language)
+            return True
+        except ValueError:
+            return False
+    executable_items = [item for item in items if supported(item)]
     if not executable_items:
         names = ", ".join(sorted({item.original_filename for item in items})[:5])
         raise PackageBuildError(
-            f"{role} executable source is required (.cpp/.c/.py/.java). "
+            f"{role} executable source needs an explicit supported language. "
             f"Current {role} files: {names or 'none'}"
         )
     return sorted(executable_items, key=lambda item: item.created_at)[-1]

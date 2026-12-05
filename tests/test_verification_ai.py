@@ -27,6 +27,7 @@ from app.services import verification_ai as ai
 from app.services.store import store
 from app.services.storage import object_storage
 from app.settings import settings
+from app.judge_catalog import CATALOG_CAPABILITY
 
 client = TestClient(app)
 SECRET = "verification-agent-secret-with-more-than-32-characters"
@@ -169,7 +170,7 @@ def context(tmp_path, monkeypatch):
     node = store.provision_node("test-agent", SECRET, 2)
     from app.orm_models import JudgeNodeRow
     with sessions() as db:
-        db.get(JudgeNodeRow, node.judge_node_id).execution_capabilities = ["zoj-judge-full-v1", "judge-zoj-runtime-v1"]
+        db.get(JudgeNodeRow, node.judge_node_id).execution_capabilities = ["zoj-judge-full-v1", "judge-zoj-runtime-v1", CATALOG_CAPABILITY]
         db.commit()
     yield dict(
         cid=cid,

@@ -242,7 +242,7 @@ def test_reviewer_ownership_and_private_assets(context):
     for category, mime in [("assets", "image/png"), ("problem-assets", "image/png"), ("editorial-assets", "image/png"), ("package-files/checker", "text/plain"), ("package-files/package-resource", "image/png")]:
         key = f"contests/{cid}/problems/{pid}/{category}/asset.png"
         object_storage.write_bytes(key, b"asset")
-        store.create_problem_asset(cid, pid, "asset.png", key, mime, 5, "a" * 64)
+        store.create_problem_asset(cid, pid, "checker.cpp" if category == "package-files/checker" else "asset.png", key, mime, 5, "a" * 64)
     problem = client.get(prefix + "/problems", headers=headers).json()["data"][0]
     assert problem["editorial"] == ""
     assert "solved_team_count" not in problem

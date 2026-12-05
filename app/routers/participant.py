@@ -1,4 +1,5 @@
 from app.judge_languages import LANGUAGES, require_allowed
+from app.source_limits import SourceCode
 from app.services.request_sessions import request_database
 import asyncio
 from typing import Literal
@@ -91,7 +92,7 @@ class OtpVerifyRequest(BaseModel):
 
 class SubmissionCreateRequest(BaseModel):
     language: str
-    source_code: str = Field(min_length=1, max_length=524288)
+    source_code: SourceCode
 
 
 class QuestionCreateRequest(BaseModel):

@@ -1,0 +1,7 @@
+{
+  "schema": "zoj-shared-zip-safety/v1",
+  "canonical_source": "zoj-core/zoj_judge_formats/zip_safety.py",
+  "sha256": "8a963e25e4a161738d26153a63d6fddde966422b72083759e8a18f16caf69977",
+  "contract": "preflight_zip(source, max_entries, max_directory_bytes); BadZipFile; restores position",
+  "purpose": "Bound actual central records before allocating ZipInfo; content and path validation remain mandatory."
+}

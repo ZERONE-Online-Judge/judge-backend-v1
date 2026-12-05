@@ -23,6 +23,7 @@ from app.routers import problem_archives, verification_ai, editor_bridge, editor
 from app.routers import core_admin
 from app.services.errors import AppError
 from app.services import sso_client
+from app.services.package_operation_cleanup import recover as recover_package_operations
 from app.services.audit_context import OPERATOR_PATH, VERIFICATION_PATH, operator_snapshot, verification_snapshot
 from app.services.authz import bearer_token
 from app.services.store import store
@@ -45,6 +46,10 @@ async def lifespan(app):
     previous = limiter.total_tokens
     limiter.total_tokens = settings.api_threadpool_tokens
     try:
+        try:
+            await run_in_threadpool(recover_package_operations, max_cancellations=1)
+        except Exception as error:
+            logger.warning("Package operation startup recovery deferred: %s", type(error).__name__)
         yield
     finally:
         limiter.total_tokens = previous

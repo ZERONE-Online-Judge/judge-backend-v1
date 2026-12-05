@@ -67,7 +67,12 @@ def test_filename_fallback_stays_available_alongside_other_resources(context, na
 
 def test_resource_copy_uses_the_same_portable_basename_as_header_detection(monkeypatch, tmp_path):
     header, custom = asset("nested\\testlib.h"), asset("nested\\helpers.h")
-    monkeypatch.setattr(package_builder.object_storage, "read_text", lambda key: "// fixture\n")
+    from contextlib import contextmanager
+    from io import BytesIO
+    @contextmanager
+    def reader(_):
+        yield BytesIO(b"// fixture\n")
+    monkeypatch.setattr(package_builder.object_storage, "open_reader", reader)
     package_builder._copy_package_resources(tmp_path, required_package_resources([header, custom]))
     assert sorted(path.name for path in tmp_path.iterdir()) == ["helpers.h", "testlib.h"]
 

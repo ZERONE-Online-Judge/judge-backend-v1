@@ -13,6 +13,7 @@ from app.services.store import store
 from app.services import verification_execution as execution
 from app.services.storage import object_storage
 from app.settings import settings
+from app.judge_catalog import CATALOG_CAPABILITY
 
 
 def setup(c, count=4):
@@ -132,7 +133,7 @@ def test_unsupported_nodes_cannot_claim_full_runs_and_contest_path_stays_fail_fa
     c = context
     sid = submit(c, claim=False)
     with c['sessions']() as db:
-        db.get(JudgeNodeRow, c['node'].judge_node_id).execution_capabilities=[]
+        db.get(JudgeNodeRow, c['node'].judge_node_id).execution_capabilities=[CATALOG_CAPABILITY]
         db.commit()
     assert store.claim_jobs(c['node'].judge_node_id, SECRET, 2) == []
     plain = store.create_operator_test_submission(c['cid'], c['pid'], 'cpp17', 'int main(){}')

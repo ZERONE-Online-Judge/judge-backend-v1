@@ -137,6 +137,7 @@ class Settings(BaseSettings):
     bundle_worker_batch_size: int = 8
     bundle_worker_max_attempts: int = 5
     package_build_timeout_seconds: float = 3.0
+    package_operation_root: str = "/tmp/zoj-package-operations"
     judge_claim_poll_interval_seconds: float = 0.5
     judge_claim_max_wait_seconds: float = 25.0
     judge_claim_max_batch_size: int = 100

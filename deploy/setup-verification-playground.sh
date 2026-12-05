@@ -24,9 +24,10 @@ if ! docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'; then
   systemctl reload docker
 fi
 docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'
-docker build -f "$BACKEND_DIR/playground/Dockerfile.runner" -t zoj-verification-playground:1 "$BACKEND_DIR/playground"
+image=$(python3 "$DEPLOY_DIR/playground_image.py")
+docker build -f "$BACKEND_DIR/playground/Dockerfile.runner" -t "$image" "$BACKEND_DIR/playground"
 # Verify the runtime is selected by Docker itself; guest output is not proof.
-id=$(docker create --runtime runsc --network none --entrypoint /bin/true zoj-verification-playground:1)
+id=$(docker create --runtime runsc --network none --entrypoint /bin/true "$image")
 [ "$(docker inspect --format '{{.HostConfig.Runtime}}' "$id")" = runsc ]
 docker start -a "$id"
 docker rm "$id" >/dev/null

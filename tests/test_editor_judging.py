@@ -1,3 +1,4 @@
+from app.judge_catalog import ACTIVE_LANGUAGES, assignment_profile, runtime_profile_id
 import gzip
 import hashlib
 import hmac
@@ -187,7 +188,7 @@ def test_concurrent_claims_assign_each_run_once(database):
     for i in range(8):
         secret = SECRET + str(i)
         row = store.provision_node('editor-concurrent-' + str(i), secret, 1)
-        store.register_node(row.node_name, secret, 1, '0.2.21')
+        store.register_node(row.node_name, secret, 1, '0.2.21', [judging.RUNTIME_CAPABILITY], 'current')
         credentials.append((row.judge_node_id, secret))
     def take(credential):
         return judging.claim_jobs(*credential, 1, session_factory=database)
@@ -225,6 +226,10 @@ def snapshot(operation=None, change=None):
                               {"index": 7, "input_sha": blob("2 3\n"), "answer_sha": blob("5\n")}]}
     if change:
         change(manifest, files)
+    manifest.update(assignment_profile(manifest["source"]["language"] if manifest["source"]["language"] in ACTIVE_LANGUAGES else "cpp17"))
+    for resource in manifest["resources"]:
+        if resource["role"] == "checker":
+            resource.update(source_language="cpp17", runtime_profile_id=runtime_profile_id("cpp17"))
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("manifest.json", json.dumps(manifest))
@@ -240,7 +245,7 @@ def submit(body):
 
 def node():
     row = store.provision_node("editor-test-node", SECRET, 2)
-    store.register_node(row.node_name, SECRET, 2, "0.2.21")
+    store.register_node(row.node_name, SECRET, 2, "0.2.21", [judging.RUNTIME_CAPABILITY], "current")
     return row.judge_node_id
 
 
@@ -260,7 +265,7 @@ def full_run():
     assert claim(node_id) == []  # Old agents must not silently stop at a failure.
     registered = client.post('/api/internal/judge/nodes/register', json={
         'node_name': 'editor-test-node', 'node_secret': SECRET, 'total_slots': 2, 'agent_version': '0.2.23',
-        'execution_capabilities': [judging.FULL_VERIFICATION], 'execution_revision': judging.FULL_VERIFICATION})
+        'execution_capabilities': [judging.FULL_VERIFICATION, judging.RUNTIME_CAPABILITY], 'execution_revision': judging.FULL_VERIFICATION})
     assert registered.status_code == 200, registered.text
     job = claim(node_id)[0]
     assert job['collect_all_results'] and job['submission']['submission_kind'] == 'editor_verification'
@@ -382,7 +387,7 @@ def test_invalid_zip_paths_hashes_and_languages_are_rejected(database):
     for change in (
         lambda m, f: f.update({"../escape": b"no"}),
         lambda m, f: f.update({"blobs/" + m["source"]["sha256"]: b"corrupted"}),
-        lambda m, f: m["source"].update(language="java17"),
+        lambda m, f: m["source"].update(language="ruby"),
         lambda m, f: m["resources"][0].update(name="../checker.cpp"),
         lambda m, f: m["testcases"][1].update(index=2),
     ):
@@ -542,15 +547,18 @@ def test_remaining_tests_reuse_snapshot_and_keep_fallback_data(database, monkeyp
         assert db.get(Run, parent) is None and db.get(Run, child) is None
 
 
-@pytest.mark.parametrize('language',['python311','pypy3','kotlin'])
+@pytest.mark.parametrize('language',ACTIVE_LANGUAGES)
 def test_new_judge_languages_do_not_run_on_legacy_agents(database,language):
     content=snapshot(change=lambda manifest,files:manifest['source'].update(language=language))
     result=create_direct(content)
     n=node()
+    with database() as db:
+        db.get(JudgeNodeRow,n).execution_capabilities=['judge-zoj-runtime-v1']
+        db.commit()
     assert judging.claim_jobs(n,SECRET,1)==[]
     with database() as db:
         row=db.get(JudgeNodeRow,n)
-        row.execution_capabilities=[judging.FULL_VERIFICATION,'judge-zoj-runtime-v1']
+        row.execution_capabilities=[judging.FULL_VERIFICATION,judging.RUNTIME_CAPABILITY]
         db.commit()
     assert judging.claim_jobs(n,SECRET,1)[0]['submission']['language']==language
 
@@ -581,7 +589,7 @@ def reference_node(database):
         identity = node()
     with database() as db:
         row = db.get(JudgeNodeRow, identity)
-        row.execution_capabilities = [judging.FULL_VERIFICATION, judging.REFERENCE_OUTPUT, 'judge-zoj-runtime-v1']
+        row.execution_capabilities = [judging.FULL_VERIFICATION, judging.REFERENCE_OUTPUT, judging.RUNTIME_CAPABILITY]
         db.commit()
     return identity
 
@@ -614,7 +622,7 @@ def test_reference_claim_uses_native_language_policy_and_only_new_nodes(database
     assert result.status_code == 202, result.text
     with database() as db:
         row = db.get(JudgeNodeRow, identity)
-        row.execution_capabilities = [judging.FULL_VERIFICATION, 'judge-zoj-runtime-v1']
+        row.execution_capabilities = [judging.FULL_VERIFICATION, judging.RUNTIME_CAPABILITY]
         db.commit()
     assert claim(identity) == []
     reference_node(database)

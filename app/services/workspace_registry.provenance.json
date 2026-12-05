@@ -1,0 +1,8 @@
+{
+  "canonical_source": "editor-backend-v1/app/workspace_registry.py",
+  "source_revision": "19f318994290d922e8b6ebdb14c15bd3e725e914",
+  "source_sha256": "7f86571b15a57841d67a68b2773aff35e93d2d84c9a41e936872cae6660f8eae",
+  "mirror_sha256": "7f86571b15a57841d67a68b2773aff35e93d2d84c9a41e936872cae6660f8eae",
+  "transformation": "None; byte-identical",
+  "usage": "Trusted multiworker package operation leases and inactive-intent sweep only. Never use the agent single-instance fence in an API."
+}

@@ -64,6 +64,18 @@ class Safety(unittest.TestCase):
             path.write_text('# comment\nKEY="has = spaces"\nINERT=$(false)\n')
             self.assertEqual(backup.read_env(path), {'KEY': 'has = spaces', 'INERT': '$(false)'})
 
+    def test_live_playground_runner_replaces_obsolete_backup_default(self):
+        runner = 'zoj-verification-playground:catalog-' + 'b' * 24
+        inventory = [{'Config': {'Labels': {'com.docker.compose.service': 'playground-control'},
+                                 'Env': ['UNRELATED=secret', 'PLAYGROUND_IMAGE=' + runner]}}]
+        self.assertEqual(backup.runner_images(inventory, ['zoj-verification-playground:1', 'custom:old']),
+                         ['custom:old', runner])
+
+    def test_legacy_runner_backup_and_explicit_extras_are_preserved(self):
+        inventory = [{'Config': {'Labels': {'com.docker.compose.service': 'playground-control'}, 'Env': []}}]
+        self.assertEqual(backup.runner_images(inventory, []), ['zoj-verification-playground:1'])
+        self.assertEqual(backup.runner_images([], ['custom:pinned']), ['custom:pinned'])
+
 
 class Fixture(unittest.TestCase):
     def setUp(self):
@@ -86,6 +98,30 @@ class Fixture(unittest.TestCase):
             total=300 * 1024**3, used=100 * 1024**3, free=200 * 1024**3))
         self.disk_usage = capacity.start()
         self.addCleanup(capacity.stop)
+
+    def test_catalog_runner_is_saved_by_immutable_id(self):
+        runner = 'zoj-verification-playground:catalog-' + 'b' * 24
+        runner_id = 'sha256:' + 'b' * 64
+        self.tool.config['extra_images'] = ['zoj-verification-playground:1']
+        self.tool.runtime_inventory = [{'Config': {
+            'Labels': {'com.docker.compose.service': 'playground-control'},
+            'Env': ['PLAYGROUND_IMAGE=' + runner]}}]
+        calls = []
+
+        def command(args, **kwargs):
+            calls.append(args)
+            if args[:3] == ['docker', 'image', 'inspect']:
+                self.assertEqual(args[-2:], ['--', runner])
+                return (runner_id + '\n').encode()
+            self.assertEqual(args[:3], ['docker', 'image', 'save'])
+            kwargs['stdout'].write(b'owned image archive')
+            return b''
+
+        with patch.object(backup, 'run', side_effect=command):
+            images = self.tool.cache_images({'api-blue': {'image': IMAGE}})
+        self.assertEqual(set(images), {IMAGE, runner_id})
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all(Path(row['file']).is_file() for row in images.values()))
 
     def test_low_backup_space_refuses_before_capture(self):
         # Exercise the absolute 10 GiB floor and the independent 5% reserve.

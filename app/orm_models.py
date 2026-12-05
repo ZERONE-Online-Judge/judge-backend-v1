@@ -6,6 +6,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 from app.models import new_id, now_utc
 from app.presentation_alerts import default_alert_minutes
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
 
 
 class ContestRow(Base):
@@ -222,6 +223,8 @@ class SubmissionRow(Base):
     submitted_by_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     submitted_by_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     language: Mapped[str] = mapped_column(String(32))
+    language_catalog: Mapped[str] = mapped_column(String(64), default=CATALOG_ID, server_default="legacy-v1")
+    language_catalog_digest: Mapped[str | None] = mapped_column(String(64), default=CATALOG_DIGEST, nullable=True)
     source_code: Mapped[str] = mapped_column(Text)
     scoring_mode: Mapped[str] = mapped_column(String(16), default="icpc", server_default="icpc")
     score: Mapped[int | None] = mapped_column(Integer, nullable=True)

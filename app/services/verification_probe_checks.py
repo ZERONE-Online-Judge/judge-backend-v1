@@ -3,6 +3,7 @@
 import copy
 import json
 from pathlib import PurePosixPath
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST, PROFILES
 
 from app.services import verification_ai as ai, verification_agent_tools as caps
 from app.services import verification_workspace as workspace
@@ -25,13 +26,10 @@ def execute(command, seconds, input_path=None):
 def run(role):
     item=cfg[role]
     if not item: return {"status":"unavailable"}
-    if item["language"] in ("cpp17","c99"):
-        compiler="g++" if item["language"]=="cpp17" else "gcc"
-        built=execute([compiler,"-std="+item["language"].replace("cpp","c++"),"-O2","-I.",item["path"],"-o",role+".bin"], 15)
+    if item["compile"]:
+        built=execute(item["compile"], 15)
         if built["exit_code"]!=0: return {"status":"compile_error", "details":built}
-        command=["./"+role+".bin"]
-    else: command=["python3","-I",item["path"]]
-    result=execute(command, 5, "input.txt")
+    result=execute(item["run"], 5, "input.txt")
     return {"status":"executed", **result}
 validator=run("validator")
 reference=run("reference")
@@ -49,7 +47,7 @@ def check(row, context, state, files, args, call):
             )
     if not workspace.configured():
         raise caps.ToolError("반례 교차 검증에는 격리 플레이그라운드가 필요합니다.")
-    check_id = ai.digest([row.context_hash, args])
+    check_id = ai.digest([row.context_hash, args, CATALOG_ID, CATALOG_DIGEST])
     existing = next(
         (r for r in state.get("probe_checks", []) if r["check_id"] == check_id), None
     )
@@ -75,19 +73,24 @@ def check(row, context, state, files, args, call):
                     "validator는 등록 validator, reference는 등록된 정답 의도 검증 풀이의 파일 ID를 지정하세요. 없으면 빈 문자열로 남기고 한계를 보고하세요."
                 )
             ext = PurePosixPath(item["name"]).suffix.lower()
-            language = {
+            inferred_language = {
                 ".cpp": "cpp17",
                 ".cc": "cpp17",
                 ".c": "c99",
                 ".py": "python311",
             }.get(ext)
-            if not language:
+            language = item.get("source_language") or item.get("language") or inferred_language
+            profile = PROFILES.get(language)
+            if not profile or profile["monacoLanguage"] not in {"c", "cpp", "python"}:
                 raise caps.ToolError(
                     "자동 반례 교차 검증은 C/C++·Python 등록 코드를 지원합니다. 다른 환경은 workspace_exec로 검토하세요."
                 )
             path = role + ext
             protect(prepared, folder + "/" + path, caps.file_bytes(files, fid), fid)
-            config[role] = {"path": path, "language": language}
+            replacements = {"source": path, "output": "./" + role + ".bin"}
+            config[role] = {"path": path, "language": language,
+                            "compile": [part.format(**replacements) for part in profile["compile"]],
+                            "run": [part.format(**replacements) for part in profile["run"]]}
         # Include only registered headers, never fetch arbitrary external libraries.
         headers = {}
         for fid, item in files.items():
@@ -151,6 +154,7 @@ def check(row, context, state, files, args, call):
             status = "conflict"
     saved = {
         "check_id": check_id,
+        "catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST,
         "probe_hash": ai.digest({k: args[k] for k in ("input", "expected_output")}),
         "status": status,
         "input": args["input"],
