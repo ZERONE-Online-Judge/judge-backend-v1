@@ -55,8 +55,12 @@ def runtime_fingerprint():
         versions.append([name, executable, result.stdout.strip(), result.stderr.strip()])
     root = Path(__file__).parent
     sources = {name: hashlib.sha256((root/name).read_bytes()).hexdigest()
-               for name in ("executor.py", "runtime_policy.py", "editor_executor.py", "settings.py", "go_cache_prog.py", "judge_catalog.py", "editor_protocol.py") if (root/name).is_file()}
-    return hashlib.sha256(json.dumps([CATALOG_DIGEST, jvm_options(256), versions, sources], sort_keys=True).encode()).hexdigest()
+               for name in ("executor.py", "taskfs.py", "taskfs_native.py", "taskfs_docker.py", "checker_cache.py", "memory_pool.py", "workspace_registry.py", "cpu_pool.py", "main.py", "zip_safety.py", "runtime_policy.py", "editor_executor.py", "settings.py", "go_cache_prog.py", "judge_catalog.py", "editor_protocol.py") if (root/name).is_file()}
+    taskfs_policy = {"mapping_version": "native-taskfs-alias-v1", "disk_bytes": 4*1024**3,
+                     "disk_inodes": 65536, "recovery_reserve_bytes": 2*1024**3,
+                     "trusted_extra_bytes": {"compile": 4*1024**3, "runtime": 1024**3, "opaque": 3*1024**3},
+                     "native_tmp": "finite-disk", "native_shm": "ram-half-guest"}
+    return hashlib.sha256(json.dumps([CATALOG_DIGEST, jvm_options(256), versions, sources, taskfs_policy], sort_keys=True).encode()).hexdigest()
 
 
 
