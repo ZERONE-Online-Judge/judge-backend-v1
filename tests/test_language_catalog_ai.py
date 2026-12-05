@@ -27,11 +27,14 @@ def test_agent_language_tool_schema_and_current_measurements_do_not_relabel_hist
     tool=next(item for item in agent.TOOLS if item['name']=='estimate_runtime')
     assert tool['parameters']['properties']['language']['enum']==list(ACTIVE_LANGUAGES)
     reference=judge_performance.reference()
-    assert reference['benchmark']['available_for_current_catalog'] is False
-    assert reference['benchmark']['catalog_id']=='legacy-v1'
+    assert reference['benchmark']['available_for_current_catalog'] is True
+    assert reference['benchmark']['catalog_id']==CATALOG_ID
     for language in ACTIVE_LANGUAGES:
-        with pytest.raises(ValueError,match='현재 언어 버전의 성능 실측이 없습니다'):
-            judge_performance.estimate(language,'linear',100,1,catalog_id=CATALOG_ID,catalog_digest=CATALOG_DIGEST)
+        estimate=judge_performance.estimate(language,'linear',100,1,catalog_id=CATALOG_ID,catalog_digest=CATALOG_DIGEST)
+        assert estimate['historical_measurement'] is False
+        assert estimate['catalog_digest']==CATALOG_DIGEST
+    with pytest.raises(ValueError,match='현재 언어 버전의 성능 실측이 없습니다'):
+        judge_performance.estimate('cpp17','linear',100,1,catalog_id=CATALOG_ID,catalog_digest='wrong-generation')
 
 
 @pytest.mark.parametrize('language',['c17','cpp14','cpp23','python311','python313','python314','pypy3'])

@@ -17,15 +17,15 @@ def test_reference_preserves_raw_maxima_and_separates_vm_and_submission_limits()
     assert config["host"]["memory_effective_rate_mt_s"] == 2933
     assert config["vm"]["planned_count"] == 12
     assert config["vm"]["vcpus_per_agent"] == 4
-    assert config["vm"]["memory_gib_per_agent"] == 8
+    assert config["vm"]["memory_gib_per_agent"] == 14
     assert config["vm"]["submission_slots_per_agent"] == 1
-    assert config["runtime_verification"]["runtime_probe_nodes"] == 12
+    assert config["runtime_verification"]["runtime_probe_nodes"] == 1
     assert config["agent_configuration"]["max_parallel_testcases_per_agent"] == 2
     raw = json.loads((performance.DATA / "judge_tle_benchmark.json").read_text())
-    assert len(raw["cases"]) == 28
+    assert len(raw["cases"]) == 88
     assert reference["benchmark"]["runtime_metric"] == "isolate_cpu_time_ms"
     assert reference["benchmark"]["clock_policy"]["target_mhz"] == 2000
-    assert sum(r["testcases"] for c in raw["cases"] for r in c["runs"]) == 84
+    assert sum(r["testcases"] for c in raw["cases"] for r in c["runs"]) == 264
     for case, published in zip(raw["cases"], reference["benchmark"]["cases"]):
         runs = case["runs"]
         assert len(runs) == 3
@@ -54,7 +54,7 @@ def test_estimates_use_operation_specific_maximum_and_explicit_margin():
     worst = max(matching, key=lambda c: c["runtimeMs"]["max"]/c["iterations"])
     assert legacy["profile"] == worst["profile"]
     assert legacy["estimated_iterations"] == 100000000
-    assert legacy["planning_budget_ms"] == worst["runtimeMs"]["max"] * 2
+    assert legacy["planning_budget_ms"] == round(worst["runtimeMs"]["max"] * (100000000 / worst["iterations"]) * 2, 6)
     assert performance.estimate("c99", "pairs", 10000, 1)["estimated_iterations"] == 49995000
     assert performance.estimate("c99", "pairs", 1, 1)["planning_budget_ms"] == 0
     assert performance.estimate("c99", "n_log_n", 1, 1)["estimated_iterations"] == 0
@@ -104,9 +104,10 @@ def test_registered_tools_expose_context_without_changing_problem_limits(agent_c
     assert result["active_submission_slots"] == 0
     assert result["performance_reference"]["environment"]["vm"]["planned_count"] == 12
     assert result["performance_evidence_file"] == "judge-performance"
-    with pytest.raises(caps.ToolError, match="현재 언어 버전의 성능 실측이 없습니다"):
-        agent.handle_tool(row, context_data, state, call(
-            "estimate_runtime",language="cpp17",complexity="quadratic",n=10000,work_per_step=1))
+    estimate = agent.handle_tool(row, context_data, state, call(
+        "estimate_runtime",language="cpp17",complexity="quadratic",n=10000,work_per_step=1))
+    assert estimate["historical_measurement"] is False
+    assert estimate["planning_budget_ms"] > 0
     assert context_data["problem"] == original_problem
     for mode in ({}, {"task_goal": "TLE를 검증해줘"}):
         assert "estimate_runtime" in {t["name"] for t in agent.tools_for(mode)}
@@ -117,7 +118,7 @@ def test_registered_tools_expose_context_without_changing_problem_limits(agent_c
     assert "benchmark" in json.loads(files["judge-performance"]["text"])
 
 
-def test_historical_calibration_keeps_its_original_runtime_languages():
+def test_current_calibration_covers22_and_preserves_historical_file():
     raw = json.loads((performance.DATA / "judge_tle_benchmark.json").read_text())
     active = performance.reference()["environment"]["runtime_verification"]["active_languages"]
     for language in active:
@@ -125,6 +126,10 @@ def test_historical_calibration_keeps_its_original_runtime_languages():
             result = performance.estimate(language, "linear", 1000, 1, profile)
             assert result["language"] == language
             assert result["reference_source"].startswith("https://contest.zoj.kr/guides/")
-    assert {c["language"] for c in raw["cases"]} == set(active) | {"python313"}
+    assert {c["language"] for c in raw["cases"]} == set(active)
+    assert len(active) == 22
+    historical = json.loads((performance.DATA / "judge_tle_benchmark_legacy_20261204.json").read_text())
+    assert len(historical["cases"]) == 28
+    assert historical.get("catalog_digest") != raw["catalog_digest"]
     assert raw["evidence"]["exactTimingCoverage"]["complete"]
-    assert raw["evidence"]["agentStageLogCoverage"]["complete"]
+    assert raw["evidence"]["nativeRawIsolateEvidence"]["complete"]

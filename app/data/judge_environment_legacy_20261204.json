@@ -1,0 +1,88 @@
+{
+  "version": "zoj-judge-environment-2026-12-04-v3",
+  "as_of": "2026-12-04",
+  "source": "Read-only pve01 host/DMI, persistent judge CPU policy and live Core/agent inspection",
+  "host": {
+    "cpu_model": "AMD EPYC 7452 32-Core Processor",
+    "cpu_sockets": 2,
+    "memory_capacity_gb": 256,
+    "memory_module_spec": "DDR4 32GiB × 8",
+    "memory_effective_rate_mt_s": 2933,
+    "clock_policy": {
+      "target_mhz": 2000,
+      "source": "pve01 acpi-cpufreq min=max 2000000kHz and per-policy boost=0 for 48 dedicated judge SMT threads",
+      "host_policy_independently_verified": true,
+      "applies_to": "judge hardware threads only",
+      "dedicated_judge_physical_cores": 24,
+      "dedicated_judge_logical_threads": 48
+    },
+    "physical_cores": 64,
+    "logical_threads": 128
+  },
+  "vm": {
+    "planned_count": 12,
+    "transition": "12대 운영",
+    "vcpus_per_agent": 4,
+    "memory_gib_per_agent": 8,
+    "submission_slots_per_agent": 1,
+    "planned_submission_slots": 12,
+    "actual_count": 12,
+    "physical_cores_per_agent": 2,
+    "max_parallel_testcases": 24
+  },
+  "scope_notes": [
+    "12대·12제출 슬롯의 구성 스냅샷입니다. 실제 온라인 에이전트와 배정 가능한 슬롯은 live judge status에서 별도로 확인합니다.",
+    "각 채점 VM은 두 물리 코어의 SMT 형제 스레드 네 개에 고정되어 있고, 제출별 두 테스트를 서로 다른 물리 코어에서 실행합니다. 각 제출의 테스트는 단일 스레드 프로그램 기준입니다.",
+    "채점 전용 48스레드에 2.0GHz min/max와 부스트 비활성화를 호스트에서 검증했습니다. 서비스 VM 및 호스트 전체의 부스트를 끈 설정이 아닙니다.",
+    "VM 할당은 4 vCPU·8GiB, 에이전트 컨테이너 상한은 3 CPU·6GiB입니다. 이 수치를 풀이 하나의 시간·메모리 제한으로 해석하지 않습니다.",
+    "12제출 × 제출별 두 테스트로 테스트 실행은 최대 24개입니다. 준비·컴파일·테스트 수·큐별 배정 정책에 따라 실제 수는 줄어들고, 2000건 동시 접수는 2000개 프로세스의 동시 실행을 뜻하지 않습니다.",
+    "3초·1024MiB는 에이전트 fallback입니다. 테스트 재정의, 언어별 명시 제한, 문제 기본값과 언어 보정이 우선합니다. 출력은 stdout와 stderr 각각 128MiB이며 Core 아티팩트·결과 전송 한도와 다릅니다.",
+    "DIMM 8개 × 32GiB 및 구성된 DDR4-2933 MT/s를 호스트 DMI로 조회했습니다. Linux MemTotal은 펌웨어·커널 예약으로 물리 256GiB보다 작습니다.",
+    "과거 Intel 장비·모의 에이전트·다른 슬롯 구성의 결과와 현재 실제 채점 큐 측정치를 섞지 않습니다. 실행 CPU 시간과 큐 대기·컴파일·전체 소요 시간도 구분합니다."
+  ],
+  "agent_configuration": {
+    "source": "Running production agent configuration and matching registered runtime revisions",
+    "container_cpus": 3,
+    "container_memory": "6g",
+    "submission_slots": 1,
+    "testcases_parallel_per_submission": 2,
+    "max_parallel_testcases_per_agent": 2,
+    "sandbox_mode": "isolate",
+    "fallback_time_seconds": 3,
+    "fallback_memory_mb": 1024,
+    "sandbox_pids_limit": 128,
+    "output_limit_bytes": 134217728,
+    "poll_interval_seconds": 1,
+    "long_poll_seconds": 20,
+    "container_cpuset": "0-2"
+  },
+  "runtime_verification": {
+    "agent_version": "0.3.5",
+    "runtime_probe_nodes": 12,
+    "gcc": "14.2.0",
+    "python": "3.11.17",
+    "java_runtime": [
+      "Temurin 21.0.12.1+1-LTS; Java sources compiled with --release 8"
+    ],
+    "guest_cpu_mhz": [],
+    "guest_clock_snapshot_is_not_host_frequency_trace": true,
+    "legacy_python": "3.13.16",
+    "pypy": "8.0.1 (Python 3.11.17)",
+    "kotlin": "1.9.24",
+    "isolate": "2.7",
+    "compiler_probe_evidence": "Direct version/source/resource probes on all twelve agents completed before timed measurement; native fingerprints and compiler versions are uniform. Combined Editor/native revisions were independently matched to Core registration and intentionally differ by node image identity.",
+    "active_languages": [
+      "c99",
+      "cpp17",
+      "python311",
+      "pypy3",
+      "java8",
+      "kotlin"
+    ],
+    "legacy_languages": [
+      "python313"
+    ],
+    "registered_nodes": 12,
+    "native_runtime_fingerprint": "37688d1dba330c95a6e129a45d2e8a1bea99d3986d369b7de85bf63e971f9ece"
+  }
+}
