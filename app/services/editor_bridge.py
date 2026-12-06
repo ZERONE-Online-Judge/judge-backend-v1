@@ -1,6 +1,7 @@
 """Narrow server trust: verified Editor emails may only list/create problems.
 
-No staff access tokens are issued and permission scopes come from ZOJ's DB.
+No staff access tokens are issued. Local assignments and current Core grants
+remain distinct; the bridge never persists service permissions as local roles.
 """
 import base64
 import hashlib
@@ -70,13 +71,20 @@ def staff(db, email, contest_id=None, lock=False):
     if lock:
         query = query.with_for_update()
     row = db.scalar(query)
-    if not row and not (identity and identity.get("is_service_master") is True):
+    grants = identity.get("permissions", []) if identity is not None else []
+    if not isinstance(grants, list) or any(not isinstance(grant, str) for grant in grants):
+        raise AppError(503, "sso_unavailable", "공통 계정의 대회 운영 권한을 확인할 수 없습니다.")
+    if not row and not (identity and (identity.get("is_service_master") is True or "contest.update" in grants)):
         raise AppError(403, "editor_account_not_operator", "같은 이메일로 등록된 ZOJ 운영자 계정이 없습니다.")
     account = _staff(row) if row else StaffAccount(
         staff_account_id=identity["account_id"], email=email, display_name=identity["display_name"],
     )
     if identity is not None:
         account.is_service_master = identity.get("is_service_master") is True
+        # These are current grants returned by the authenticated Contest client
+        # directory, never the signed email or the admin shortcut badge.
+        account.service_permissions = grants
+        account._sso_account_id = identity["account_id"]
     if contest_id and not has_contest_permission(account, contest_id, "contest.problem.manage"):
         raise AppError(403, "scope_denied", "이 대회에 문제를 등록할 권한이 없습니다.")
     return account

@@ -71,7 +71,7 @@ def title_for_scopes(scopes: list[str]) -> str | None:
         return "마스터"
     author_scopes = {"contest.problem", "contest.problem.*", "contest.problem.manage", "contest.problem.create", "contest.problem.update", "contest.problem.delete", "contest.problem.reorder"}
     author_groups = ("contest.problem.resource", "contest.testcase", "contest.generator")
-    if any(scope in author_scopes or any(scope == group or scope.startswith(group + ".") for group in author_groups) for scope in scopes):
+    if any(scope in author_scopes or any(scope == group or (scope.startswith(group + ".") and not scope.endswith(".view")) for group in author_groups) for scope in scopes):
         return "출제진"
     if any(scope in {"contest.problem.review", "contest.problem.test"} for scope in scopes):
         return "검수진"

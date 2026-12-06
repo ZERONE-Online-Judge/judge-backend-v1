@@ -2,12 +2,13 @@
 from datetime import timezone
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from app.database import SessionLocal
 from app.judge_languages import require_allowed
 from app.models import (
     ContestQuestion, ContestQuestionAnswer, ParticipantTeam, SubmissionStatus,
-    TeamMember, TeamMemberRole, now_utc,
+    StaffAccount, TeamMember, TeamMemberRole, now_utc,
 )
 from app.orm_models import (
     ContestRow, ContestDivisionRow, GeneralSessionRow, JudgeJobRow, ParticipantPreviewQuestionRow,
@@ -40,14 +41,17 @@ def _account_session(db, contest_id: str, access_token: str):
     identity = claims.get("sso_identity")
     email = str(identity.membership_email or identity.email).lower() if identity else session.email.lower()
     account = db.scalar(select(StaffAccountRow).where(func.lower(StaffAccountRow.email) == email))
-    if not account:
+    if not account and not identity:
         return None
     from app.services.authz import has_contest_permission
     from app.services.store import _staff
 
-    staff = _staff(account)
+    staff = _staff(account) if account else StaffAccount(
+        staff_account_id=identity.account_id, email=email, display_name=identity.display_name,
+    )
     if identity:
         staff.is_service_master = identity.is_service_master
+        staff.service_permissions = identity.permissions
     if not has_contest_permission(staff, contest_id, PREVIEW_SCOPE):
         return None
     return staff, session, verified_account_id(claims)
@@ -86,6 +90,30 @@ def select_preview_division(contest_id: str, division_id: str, access_token: str
         division = db.get(ContestDivisionRow, division_id)
         if not division or division.contest_id != contest_id:
             raise ValueError("division not found")
+        # Preview rows reference a local actor identity, not a local permission
+        # assignment. Only this explicit POST creates it; reads remain pure.
+        persisted = db.get(StaffAccountRow, account.staff_account_id)
+        if not persisted:
+            try:
+                with db.begin_nested():
+                    persisted = StaffAccountRow(
+                        staff_account_id=account.staff_account_id, email=str(account.email).lower(),
+                        display_name=account.display_name, is_service_master=False,
+                        permissions="", contest_scopes="{}", contest_roles="{}", protected_master_contests="[]",
+                    )
+                    db.add(persisted)
+                    db.flush()
+            except IntegrityError:
+                persisted = db.scalar(select(StaffAccountRow).where(
+                    func.lower(StaffAccountRow.email) == str(account.email).lower(),
+                ))
+                if not persisted:
+                    from app.services.errors import permission_denied
+                    raise permission_denied("미리보기 계정 연결을 확인할 수 없습니다.")
+        if str(persisted.email).lower() != str(account.email).lower():
+            from app.services.errors import permission_denied
+            raise permission_denied("미리보기 계정 연결을 확인할 수 없습니다.")
+        account = account.model_copy(update={"staff_account_id": persisted.staff_account_id})
         selection = db.get(ParticipantPreviewSessionRow, (session.general_session_id, contest_id))
         if not selection:
             selection = ParticipantPreviewSessionRow(

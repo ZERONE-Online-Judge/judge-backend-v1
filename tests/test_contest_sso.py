@@ -122,6 +122,299 @@ def test_service_viewer_reads_all_contests_without_local_mutation_rights(browser
     assert client.get(path + "/dashboard", headers=auth).status_code == 401
 
 
+def test_global_operator_reloads_live_grants_without_becoming_local_author(browser):
+    client, identity, _ = browser
+    grants = ["contest.admin.view", "contest.create", "contest.delete",
+              "contest.owner.assign", "audit_log.view", "access_log.view", "mail.logs.view",
+              "notices.create", "judge.server.update"]
+    identity["permissions"] = grants
+    contests = [store.create_contest(f"전역 조회 {number}", "ZOJ", "", None, None, None, ContestStatus.DRAFT)
+                for number in range(2)]
+    session = restore(client)
+    auth = authorize(session["access_token"])
+    staff = client.get("/api/auth/staff/me", headers=auth).json()["data"]
+    assert staff["is_service_master"] is False
+    assert staff["service_permissions"] == grants
+    assert staff["contest_roles"] == staff["contest_scopes"] == {}
+    profile = client.get("/api/auth/general/me", headers=auth).json()["data"]
+    assert profile["operator_session"]["staff"]["service_permissions"] == grants
+    assert profile["operator_session"]["staff"]["contest_roles"] == {}
+    assert profile["operator_session"]["staff"]["contest_scopes"] == {}
+    for contest in contests:
+        prefix = f"/api/operator/contests/{contest.contest_id}"
+        division = store.create_contest_division(contest.contest_id, "general", "General")
+        problem = store.create_problem(contest.contest_id, division.division_id, "A", "문제", "지문", 1000, 128, {}, 1)
+        for suffix in ["/dashboard", "/divisions", "/operators", "/participants", "/notices", "/boards",
+                       "/submissions", "/submission-filters", "/judge-history", "/scoreboard/internal",
+                       "/problems", "/audit-logs", "/access-logs", "/mail-logs",
+                       f"/problems/{problem.problem_id}/testcase-sets",
+                       f"/problems/{problem.problem_id}/package-status", f"/problems/{problem.problem_id}/assets"]:
+            response = client.get(prefix + suffix, headers=auth)
+            assert response.status_code == 200, (suffix, response.text)
+        assert client.patch(prefix + "/settings", headers=auth, json={"title": "전역 설정 변경"}).status_code == 403
+        # Global service privileges do not assign a contest operational role.
+        assert client.post(prefix + "/notices", headers=auth, json={"title": "금지", "body": "본문"}).status_code == 403
+        assert client.post(prefix + "/operators", headers=auth,
+            json={"email": "no@example.com", "display_name": "금지", "roles": ["master"]}).status_code == 403
+        assert client.post(prefix + "/divisions", headers=auth, json={"name": "금지"}).status_code == 403
+        assert client.patch(prefix + "/settings", headers=auth, json={"emergency_notice": "금지"}).status_code == 403
+        assert client.patch(prefix + "/settings", headers=auth, json={"scoreboard_freeze_mode": "live"}).status_code == 403
+        assert client.get(prefix + "/scoreboard/presentation-account", headers=auth).status_code == 403
+        assert client.post(prefix + f"/problems/{problem.problem_id}/judge-bundle:warm", headers=auth).status_code == 403
+        assert client.post(prefix + f"/problems/{problem.problem_id}/test-submissions", headers=auth,
+            json={"language": "cpp17", "source_code": "int main(){}"}).status_code == 403
+    # Existing tokens use current Core grants, including removing access immediately.
+    identity["permissions"] = ["contest.admin.view"]
+    assert client.get("/api/auth/staff/me", headers=auth).json()["data"]["service_permissions"] == ["contest.admin.view"]
+    prefix = f"/api/operator/contests/{contests[0].contest_id}"
+    assert client.patch(prefix + "/settings", headers=auth, json={"title": "금지"}).status_code == 403
+    assert client.get(prefix + "/audit-logs", headers=auth).status_code == 403
+    identity["permissions"] = []
+    assert client.get("/api/auth/staff/me", headers=auth).status_code == 401
+    assert client.get(prefix + "/dashboard", headers=auth).status_code == 401
+    with SessionLocal() as db:
+        assert db.scalar(select(StaffAccountRow).where(StaffAccountRow.email == identity["email"])) is None
+
+
+def test_global_view_grants_preserve_only_assigned_local_roles_and_writes(browser):
+    client, identity, _ = browser
+    own = store.create_contest("직접 출제 대회", "ZOJ", "", None, None, None, ContestStatus.DRAFT)
+    other = store.create_contest("다른 대회 조회", "ZOJ", "", None, None, None, ContestStatus.DRAFT)
+    with SessionLocal() as db:
+        owner = StaffAccountRow(email=f"{uuid4().hex}@example.com", display_name="대회 총괄",
+            contest_scopes=json.dumps({own.contest_id: ["contest.*", "contest.owner"]}),
+            contest_roles=json.dumps({own.contest_id: ["owner"]}))
+        db.add(owner)
+        db.flush()
+        db.get(ContestRow, own.contest_id).owner_staff_account_id = owner.staff_account_id
+        db.commit()
+    store.upsert_contest_operator(own.contest_id, identity["email"], "직접 출제자", ["problem_author"])
+    divisions = [store.create_contest_division(contest.contest_id, "general", "General") for contest in [own, other]]
+    problems = [store.create_problem(contest.contest_id, division.division_id, "A", "문제", "지문", 1000, 128, {}, 1)
+                for contest, division in zip([own, other], divisions)]
+    identity["permissions"] = ["contest.admin.view"]
+    session = restore(client)
+    auth = authorize(session["access_token"])
+    for endpoint in ["/api/auth/staff/me", "/api/auth/general/me"]:
+        payload = client.get(endpoint, headers=auth).json()["data"]
+        staff = payload["operator_session"]["staff"] if "operator_session" in payload else payload
+        assert staff["is_service_master"] is False
+        assert staff["contest_roles"] == {own.contest_id: ["problem_author"]}
+        assert staff["service_permissions"] == ["contest.admin.view"]
+    for contest, problem, expected in zip([own, other], problems, [200, 403]):
+        prefix = f"/api/operator/contests/{contest.contest_id}"
+        assert client.get(prefix + "/problems", headers=auth).status_code == 200
+        result = client.patch(prefix + f"/problems/{problem.problem_id}", headers=auth, json={"title": "변경"})
+        assert result.status_code == expected, result.text
+    identity["permissions"] = []
+    staff = client.get("/api/auth/staff/me", headers=auth).json()["data"]
+    assert staff["service_permissions"] == []
+    assert staff["contest_roles"] == {own.contest_id: ["problem_author"]}
+    assert client.get(f"/api/operator/contests/{own.contest_id}/dashboard", headers=auth).status_code == 200
+    assert client.get(f"/api/operator/contests/{other.contest_id}/dashboard", headers=auth).status_code == 403
+
+
+def test_global_settings_editor_lists_all_editable_contests_without_view_grant(browser):
+    client, identity, _ = browser
+    identity["permissions"] = ["contest.update"]
+    contest = store.create_contest("설정 편집 전용", "ZOJ", "", None, None, None, ContestStatus.DRAFT)
+    session = restore(client)
+    auth = authorize(session["access_token"])
+    listed = client.get("/api/operator/contests", headers=auth)
+    assert listed.status_code == 200
+    assert contest.contest_id in {item["contest_id"] for item in listed.json()["data"]}
+    prefix = f"/api/operator/contests/{contest.contest_id}"
+    assert client.get(prefix + "/dashboard", headers=auth).status_code == 200
+    assert client.patch(prefix + "/settings", headers=auth, json={"title": "설정 수정 완료"}).status_code == 200
+    assert client.get(prefix + "/participants", headers=auth).status_code == 200
+
+
+def test_global_contest_editor_operates_all_contests_without_local_role(browser):
+    from tests.judging_fixtures import ensure_judging_inputs
+
+    client, identity, _ = browser
+    identity["permissions"] = ["contest.update"]
+    contests = [store.create_contest(f"전역 운영 {number}", "ZOJ", "", None, None, None, ContestStatus.DRAFT)
+                for number in range(2)]
+    for contest in contests:
+        with SessionLocal() as db:
+            owner = StaffAccountRow(email=f"{uuid4().hex}@example.com", display_name="기존 총괄",
+                contest_scopes=json.dumps({contest.contest_id: ["contest.*", "contest.owner"]}),
+                contest_roles=json.dumps({contest.contest_id: ["owner"]}))
+            db.add(owner)
+            db.flush()
+            db.get(ContestRow, contest.contest_id).owner_staff_account_id = owner.staff_account_id
+            db.commit()
+    session = restore(client)
+    auth = authorize(session["access_token"])
+    for contest in contests:
+        prefix = f"/api/operator/contests/{contest.contest_id}"
+        division = client.post(prefix + "/divisions", headers=auth, json={"name": "새 부문"})
+        assert division.status_code == 200, division.text
+        division_id = division.json()["data"]["division_id"]
+        created = client.post(prefix + "/problems", headers=auth, json={
+            "division_id": division_id, "problem_code": "A", "title": "전역 문제", "statement": "문제 내용",
+            "time_limit_ms": 1000, "memory_limit_mb": 128, "display_order": 1,
+        })
+        assert created.status_code == 200, created.text
+        problem_id = created.json()["data"]["problem_id"]
+        ensure_judging_inputs(problem_id)
+        assert client.patch(prefix + f"/problems/{problem_id}", headers=auth, json={"title": "전역 수정"}).status_code == 200
+        warmed = client.post(prefix + f"/problems/{problem_id}/judge-bundle:warm", headers=auth)
+        assert warmed.status_code == 200, warmed.text
+        submitted = client.post(prefix + f"/problems/{problem_id}/test-submissions", headers=auth,
+            json={"language": "cpp17", "source_code": "int main(){}"})
+        assert submitted.status_code == 200, submitted.text
+        assert client.patch(prefix + "/settings", headers=auth, json={
+            "scoreboard_freeze_mode": "live", "emergency_notice": "전역 운영 공지",
+        }).status_code == 200
+        notice = client.post(prefix + "/notices", headers=auth, json={"title": "대회 공지", "body": "본문"})
+        assert notice.status_code == 200, notice.text
+        notice_id = notice.json()["data"]["contest_notice_id"]
+        assert client.patch(prefix + f"/notices/{notice_id}", headers=auth, json={"title": "수정"}).status_code == 200
+        assert client.delete(prefix + f"/notices/{notice_id}", headers=auth).status_code == 200
+        target = f"{uuid4().hex}@example.com"
+        assigned = client.post(prefix + "/operators", headers=auth,
+            json={"email": target, "display_name": "대회 운영진", "roles": ["notices_manager"]})
+        assert assigned.status_code == 200, assigned.text
+        changed = client.patch(prefix + f"/operators/{target}", headers=auth,
+            json={"display_name": "운영진 수정", "roles": ["problems_viewer"]})
+        assert changed.status_code == 200, changed.text
+        assert client.delete(prefix + f"/operators/{target}", headers=auth).status_code == 200
+        for route in ["/audit-logs", "/access-logs", "/mail-logs"]:
+            assert client.get(prefix + route, headers=auth).status_code == 403
+        assert client.post(prefix + "/operators", headers=auth,
+            json={"email": target, "display_name": "승격 금지", "roles": ["master"]}).status_code == 403
+        assert client.post(prefix + "/owner:transfer", headers=auth, json={"email": target}).status_code == 403
+        assert client.request("DELETE", f"/api/admin/contests/{contest.contest_id}", headers=auth,
+            json={"confirm_title": contest.title}).status_code == 403
+    staff = client.get("/api/auth/staff/me", headers=auth).json()["data"]
+    assert staff["contest_roles"] == staff["contest_scopes"] == {}
+    assert staff["is_service_master"] is False
+    identity["permissions"] = ["contest.admin.view"]
+    prefix = f"/api/operator/contests/{contests[0].contest_id}"
+    assert client.get(prefix + "/dashboard", headers=auth).status_code == 200
+    assert client.post(prefix + "/notices", headers=auth, json={"title": "회수", "body": "금지"}).status_code == 403
+
+
+@pytest.mark.parametrize("role,grants,allowed", [
+    ("audit_viewer", [], False), ("audit_viewer", ["audit_log.view"], False),
+    ("audit_viewer", ["audit_log.view", "access_log.view"], False),
+    ("audit_viewer", ["audit_log.view", "access_log.view", "mail.logs.view"], True),
+    ("participants_manager", [], False), ("participants_manager", ["access_log.view"], True),
+])
+def test_global_editor_cannot_delegate_independent_log_grants(browser, role, grants, allowed):
+    client, identity, _ = browser
+    identity["permissions"] = ["contest.update", *grants]
+    contest = store.create_contest("독립 로그 배정", "ZOJ", "", None, None, None, ContestStatus.DRAFT)
+    with SessionLocal() as db:
+        owner = StaffAccountRow(email=f"{uuid4().hex}@example.com", display_name="기존 총괄",
+            contest_scopes=json.dumps({contest.contest_id: ["contest.*", "contest.owner"]}),
+            contest_roles=json.dumps({contest.contest_id: ["owner"]}))
+        db.add(owner)
+        db.flush()
+        db.get(ContestRow, contest.contest_id).owner_staff_account_id = owner.staff_account_id
+        db.commit()
+    session = restore(client)
+    target = f"{uuid4().hex}@example.com"
+    result = client.post(f"/api/operator/contests/{contest.contest_id}/operators", headers=authorize(session["access_token"]),
+        json={"email": target, "display_name": "조회 권한 배정", "roles": [role]})
+    assert result.status_code == (200 if allowed else 403), result.text
+    if not allowed:
+        # The locked store check also rejects a direct path around the router.
+        from app.services.errors import AppError
+        actor = store.get_staff_by_general_access_token(session["access_token"])
+        with pytest.raises(AppError) as denied:
+            store.upsert_contest_operator(contest.contest_id, target, "직접 요청", [role], actor=actor)
+        assert denied.value.status_code == 403
+
+
+def test_global_editor_preview_creates_only_empty_actor_on_post_and_rechecks_grants(browser):
+    client, identity, _ = browser
+    identity["permissions"] = ["contest.update"]
+    contest = store.create_contest("전역 미리보기", "ZOJ", "", None, None, None, ContestStatus.DRAFT)
+    division = store.create_contest_division(contest.contest_id, "general", "General")
+    session = restore(client)
+    auth = authorize(session["access_token"])
+    base = f"/api/auth/general/contests/{contest.contest_id}"
+    assert client.get(base + "/participant-preview", headers=auth).status_code == 200
+    assert client.post(base + "/participant-preview-session", headers=auth, json={"division_id": uuid4().hex}).status_code == 404
+    with SessionLocal() as db:
+        assert db.scalar(select(StaffAccountRow).where(StaffAccountRow.email == identity["email"])) is None
+    selected = client.post(base + "/participant-preview-session", headers=auth, json={"division_id": division.division_id})
+    assert selected.status_code == 200, selected.text
+    assert client.post(base + "/participant-preview-session", headers=auth, json={"division_id": division.division_id}).status_code == 200
+    assert client.get(base + "/participant-preview", headers=auth).json()["data"]["selected_division_id"] == division.division_id
+    with SessionLocal() as db:
+        actor = db.scalar(select(StaffAccountRow).where(StaffAccountRow.email == identity["email"]))
+        assert actor.is_service_master is False
+        assert json.loads(actor.contest_scopes) == json.loads(actor.contest_roles) == {}
+    identity["permissions"] = ["contest.admin.view"]
+    assert client.get(base + "/participant-preview", headers=auth).status_code == 403
+    assert client.post(base + "/participant-preview-session", headers=auth, json={"division_id": division.division_id}).status_code == 403
+
+
+def test_global_preview_actor_id_collision_does_not_reuse_another_identity(browser):
+    client, identity, _ = browser
+    identity["permissions"] = ["contest.update"]
+    foreign_email = f"{uuid4().hex}@example.com"
+    with SessionLocal() as db:
+        db.add(StaffAccountRow(staff_account_id=identity["account_id"], email=foreign_email, display_name="다른 계정"))
+        db.commit()
+    contest = store.create_contest("미리보기 연결 보호", "ZOJ", "", None, None, None, ContestStatus.DRAFT)
+    division = store.create_contest_division(contest.contest_id, "general", "General")
+    session = restore(client)
+    base = f"/api/auth/general/contests/{contest.contest_id}"
+    result = client.post(base + "/participant-preview-session", headers=authorize(session["access_token"]),
+        json={"division_id": division.division_id})
+    assert result.status_code == 403, result.text
+    with SessionLocal() as db:
+        assert db.get(StaffAccountRow, identity["account_id"]).email == foreign_email
+        assert db.scalar(select(StaffAccountRow).where(StaffAccountRow.email == identity["email"])) is None
+
+
+@pytest.mark.parametrize("grant,allowed", [
+    ("audit_log.view", "/audit-logs"), ("access_log.view", "/access-logs"), ("mail.logs.view", "/mail-logs"),
+])
+def test_global_editor_keeps_each_log_permission_independent(browser, grant, allowed):
+    client, identity, _ = browser
+    identity["permissions"] = ["contest.update", grant]
+    contest = store.create_contest("개별 로그 권한", "ZOJ", "", None, None, None, ContestStatus.DRAFT)
+    session = restore(client)
+    auth = authorize(session["access_token"])
+    for suffix in ["/audit-logs", "/access-logs", "/mail-logs"]:
+        response = client.get(f"/api/operator/contests/{contest.contest_id}" + suffix, headers=auth)
+        assert response.status_code == (200 if suffix == allowed else 403), response.text
+    identity["permissions"] = ["contest.update"]
+    assert client.get(f"/api/operator/contests/{contest.contest_id}" + allowed, headers=auth).status_code == 403
+
+
+def test_editor_cannot_bypass_log_grants_through_a_delegated_staff_manager_role(browser):
+    client, identity, _ = browser
+    identity["permissions"] = ["contest.update"]
+    contest = store.create_contest("재위임 경계", "ZOJ", "", None, None, None, ContestStatus.DRAFT)
+    with SessionLocal() as db:
+        owner = StaffAccountRow(email=f"{uuid4().hex}@example.com", display_name="총괄",
+            contest_scopes=json.dumps({contest.contest_id: ["contest.*", "contest.owner"]}),
+            contest_roles=json.dumps({contest.contest_id: ["owner"]}))
+        db.add(owner)
+        db.flush()
+        db.get(ContestRow, contest.contest_id).owner_staff_account_id = owner.staff_account_id
+        db.commit()
+    session = restore(client)
+    auth = authorize(session["access_token"])
+    prefix = f"/api/operator/contests/{contest.contest_id}"
+    assigned = client.post(prefix + "/operators", headers=auth,
+        json={"email": identity["email"], "display_name": "운영자 관리자", "roles": ["staff_manager"]})
+    assert assigned.status_code == 200, assigned.text
+    identity["permissions"] = []
+    assert client.get(prefix + "/operators", headers=auth).status_code == 200
+    for roles in [["audit_viewer"], ["participants_manager"], ["master"]]:
+        result = client.post(prefix + "/operators", headers=auth,
+            json={"email": f"{uuid4().hex}@example.com", "display_name": "우회 금지", "roles": roles})
+        assert result.status_code == 403, result.text
+
+
 def test_scoped_admin_bridge_checks_action_without_implied_reads(browser, monkeypatch):
     client, identity, _ = browser
     key = "core-admin-secret-abcdefghijklmnopqrstuvwxyz"

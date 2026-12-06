@@ -13,7 +13,7 @@ from app.presentation_alerts import AlertMinutes, default_alert_minutes
 
 from app.models import ContestAffiliationName, ContestResourceAccess, ContestStatus, ContestVisibility, ParticipantTeam, ProblemAsset, ProblemRestriction, ScoreboardFreezeMode, ScoreboardReleaseMode, SubmissionStatus, TeamMemberRole, now_utc
 from app.services import discord_webhooks, upload_limits, package_execution
-from app.services.authz import has_contest_permission, is_contest_master, require_contest_staff, require_staff
+from app.services.authz import has_contest_permission, is_contest_master, require_contest_role_assignment, require_contest_staff, require_staff
 from app.services.access_logging import write_access_log
 from app.services.automatic_notices import time_update_notice_body
 from app.services.change_notices import ChangeNoticeRoute, allows_live_problem_change, confirm_change
@@ -490,6 +490,7 @@ def _contest_staff_payload(account, contest_id: str) -> dict:
 
 
 def _check_staff_assignment(actor, contest_id: str, email: str, roles: list[str] | None) -> None:
+    require_contest_role_assignment(actor, contest_id, roles)
     target = next((item for item in store.contest_operator_accounts(contest_id) if str(item.email).lower() == email.strip().lower()), None)
     target_master = target and is_contest_master(target, contest_id)
     if (target_master or roles == ["master"]) and not is_contest_master(actor, contest_id):

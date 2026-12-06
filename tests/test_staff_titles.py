@@ -30,6 +30,11 @@ def test_titles_cover_legacy_partial_permissions_and_operator_preview():
     assert title_for_scopes([]) is None
 
 
+@pytest.mark.parametrize("scope", ["contest.problem.resource.view", "contest.testcase.view", "contest.generator.view"])
+def test_read_only_problem_resources_do_not_make_staff_an_author(scope):
+    assert title_for_scopes(["contest.view", scope]) == "운영진"
+
+
 def headers(email):
     response = TestClient(app).post("/api/auth/general/otp/verify", json={"email": email, "otp_code": "", "force_new_session": True})
     assert response.status_code == 200, response.text

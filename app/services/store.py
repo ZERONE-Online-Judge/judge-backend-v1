@@ -2236,10 +2236,13 @@ class DbStore:
             )
             staff.service_permissions = sso_identity.permissions if sso_identity else []
             staff.is_service_master = service_master
-            staff.contest_scopes = {cid: sorted(set(scopes.get(cid, []) + service_scopes)) for cid in contest_rows}
+            # Keep persisted roles separate from global grants, consistently
+            # with /auth/staff/me. Effective scopes below are only for the
+            # accessible-contest list, never a local role assignment.
+            staff.contest_scopes = scopes
             display_name = staff.display_name or display_name
-            scopes = staff.contest_scopes
-            for contest_id, scope_list in sorted(scopes.items()):
+            effective_scopes = {cid: sorted(set(scopes.get(cid, []) + service_scopes)) for cid in contest_rows}
+            for contest_id, scope_list in sorted(effective_scopes.items()):
                 if not scope_list:
                     continue
                 contest = contest_rows.get(contest_id)
@@ -3131,7 +3134,17 @@ class DbStore:
             scopes = json.loads(current_actor.contest_scopes or "{}").get(cid, []) if current_actor else []
             target_master = "contest.*" in json.loads(target.contest_scopes or "{}").get(cid, [])
             current_master = actor.is_service_master if actor.sso_account_id else bool(current_actor and current_actor.is_service_master)
-            manages_staff = "contest.staff.manage" in scopes and not target_master and roles != ["master"]
+            from app.services.service_permissions import contest_permissions
+            from app.services.authz import require_contest_role_assignment
+
+            effective_actor = actor.model_copy(update={
+                "is_service_master": current_master, "contest_scopes": {cid: scopes},
+            })
+            require_contest_role_assignment(effective_actor, cid, roles)
+            manages_staff = (
+                "contest.staff.manage" in set(scopes).union(contest_permissions(actor.service_permissions))
+                and not target_master and roles != ["master"]
+            )
             if not (current_master or "contest.*" in scopes or manages_staff):
                 raise permission_denied()
         if contest.owner_staff_account_id == target.staff_account_id and roles != ["master"]:
@@ -3225,7 +3238,9 @@ class DbStore:
             return bool(account and account.is_service_master)
 
     def accessible_contests_for_staff(self, account: StaffAccount) -> list[Contest]:
-        if account.is_service_master or "contest.admin.view" in account.service_permissions:
+        from app.services.service_permissions import contest_permissions
+
+        if account.is_service_master or contest_permissions(account.service_permissions):
             return sorted(self.contests.values(), key=lambda item: item.start_at)
         contest_ids = {contest_id for contest_id, scopes in account.contest_scopes.items() if scopes}
         contests = [contest for contest_id, contest in self.contests.items() if contest_id in contest_ids]
