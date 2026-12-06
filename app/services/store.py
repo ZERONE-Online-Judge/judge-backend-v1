@@ -980,6 +980,26 @@ class DbStore:
             row = db.scalar(base)
             return _submission(row, include_source=include_source, staff_titles=_submission_staff_titles([row], db)) if row else None
 
+    def get_owned_mock_submission(
+        self, contest_id: str, submission_id: str, account_id: str,
+    ) -> Submission | None:
+        if not account_id:
+            return None
+        with self._session() as db:
+            row = db.scalar(select(SubmissionRow).where(
+                SubmissionRow.submission_id == submission_id,
+                SubmissionRow.contest_id == contest_id,
+                SubmissionRow.submission_kind == "mock_judging",
+                SubmissionRow.mock_owner_account_id == account_id,
+            ))
+            return _submission(row) if row else None
+
+    def mock_submission_owner(self, submission_id: str) -> str | None:
+        with self._session() as db:
+            return db.scalar(select(SubmissionRow.mock_owner_account_id).where(
+                SubmissionRow.submission_id == submission_id,
+            ))
+
     def contests_by_ids(self, contest_ids: list[str]) -> dict[str, Contest]:
         ids = list(dict.fromkeys(contest_ids))
         if not ids:
@@ -1457,6 +1477,7 @@ class DbStore:
         include_participant_previews: bool = False,
         include_source: bool = False,
         submission_kind: str | None = None,
+        mock_owner_account_id: str | None = None,
         limit: int = 100,
         cursor: str | None = None,
     ) -> tuple[list[Submission], str | None, int]:
@@ -1474,6 +1495,9 @@ class DbStore:
             filters.append(SubmissionRow.division_id == division_id)
         if problem_id:
             filters.append(SubmissionRow.problem_id == problem_id)
+        if mock_owner_account_id is not None:
+            filters.extend((SubmissionRow.submission_kind == "mock_judging",
+                            SubmissionRow.mock_owner_account_id == mock_owner_account_id))
         if participant_team_id:
             filters.append(SubmissionRow.participant_team_id == participant_team_id)
         if submission_kind:
@@ -4907,6 +4931,7 @@ class DbStore:
                 participant_team_id=None,
                 team_member_id=None,
                 submission_kind="mock_judging",
+                mock_owner_account_id=actor_account_id,
                 submitted_by_name="모의채점",
                 submitted_by_email=None,
                 language=language,

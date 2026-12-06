@@ -478,3 +478,10 @@ def create_schema() -> None:
                     for name, kind in additions.items():
                         if name not in known:
                             connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {kind}"))
+        # Add authorship after any legacy SQLite submission-table rebuild.
+        with engine.begin() as connection:
+            columns = {column["name"] for column in inspect(connection).get_columns("submissions")}
+            if "mock_owner_account_id" not in columns:
+                connection.execute(text("ALTER TABLE submissions ADD COLUMN mock_owner_account_id VARCHAR(64)"))
+    with engine.begin() as connection:
+        connection.execute(text("CREATE INDEX IF NOT EXISTS idx_submissions_mock_owner ON submissions (mock_owner_account_id, contest_id, submitted_at DESC, submission_id DESC)"))

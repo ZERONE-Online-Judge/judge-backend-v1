@@ -4,7 +4,7 @@ from app.services.request_sessions import request_database
 import asyncio
 from typing import Literal
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, EmailStr, Field
 from starlette.concurrency import run_in_threadpool
 from app.services.submission_status import (PENDING, read_status_snapshot,
@@ -282,10 +282,38 @@ def _is_mock_submission(submission) -> bool:
     return bool(team and team.team_name.startswith(OPERATOR_TEST_TEAM_PREFIX))
 
 
-def _mock_submission_payload(submission, show_progress: bool = True) -> dict:
-    item = _participant_submission_payload(submission, include_source=False, show_progress=show_progress)
-    item["source_code"] = ""
+def _mock_submission_payload(
+    submission, show_progress: bool = True, *, include_source: bool = False,
+    source_code_length: int | None = None, queue_position: int | None = None,
+) -> dict:
+    item = _participant_submission_payload(submission, include_source=include_source,
+        source_code_length=source_code_length, queue_position=queue_position, show_progress=show_progress)
+    # A private history is not an operator testcase-evidence endpoint.
+    item["failed_testcase_order"] = None
+    item["subtask_results"] = []
     return item
+
+
+def _require_mock_history_account(request: Request, participant, account_id: str | None) -> str:
+    if account_id:
+        return account_id
+    token = bearer_token(request)
+    if participant or (token and store.get_general_by_access_token(token)):
+        # A valid legacy participant session must not trigger token refresh or
+        # logout merely because it has no stable integrated-login account.
+        raise AppError(403, "mock_history_account_required", "내 모의채점 기록을 보려면 통합 로그인해 주세요.")
+    raise authentication_required("내 모의채점 기록을 보려면 통합 로그인해 주세요.")
+
+
+def _mock_history_context(request: Request, contest_id: str, division_id: str | None = None):
+    participant, contest, account_id = _allow_problem_view(
+        request, contest_id, division_id, checking_history=True,
+    )
+    if participant and participant.get("is_preview"):
+        raise permission_denied("미리보기에서는 참가자 제출 기능을 사용해 주세요.")
+    if not _is_ended(contest):
+        raise not_found()
+    return contest, _require_mock_history_account(request, participant, account_id)
 
 
 def _participant_submission_payloads(
@@ -619,6 +647,46 @@ def create_mock_submission(contest_id: str, problem_id: str, payload: Submission
     return ok(request, _mock_submission_payload(submission, show_progress=show_progress))
 
 
+@router.get("/contests/{contest_id}/mock-submissions")
+@request_database
+def list_mock_submission_history(
+    contest_id: str, request: Request, response: Response,
+    problem_id: str | None = None, limit: int = Query(20, ge=1, le=100),
+    cursor: str | None = Query(None, max_length=64),
+):
+    problem = store.get_problem(problem_id) if problem_id else None
+    if problem_id and (not problem or problem.contest_id != contest_id):
+        raise not_found()
+    contest, account_id = _mock_history_context(request, contest_id, problem.division_id if problem else None)
+    if cursor and (not cursor.isascii() or not cursor.isdecimal() or int(cursor) > 2_147_483_647):
+        raise AppError(422, "validation_error", "올바른 기록 페이지를 선택해 주세요.")
+    submissions, next_cursor, total_count = store.list_submissions(
+        contest_id=contest_id, problem_id=problem_id, mock_owner_account_id=account_id,
+        include_source=False, limit=limit, cursor=cursor,
+    )
+    lengths = store.submission_source_lengths([s.submission_id for s in submissions])
+    ranks = store.pending_queue_ranks(contest_id, submission_ids=[s.submission_id for s in submissions])
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Vary"] = "Authorization"
+    return page(request, [_mock_submission_payload(s,
+        show_progress=contest.participant_progress_visible or contest.mock_judging_progress_visible,
+        source_code_length=lengths.get(s.submission_id), queue_position=ranks.get(s.submission_id)) for s in submissions],
+        next_cursor, limit, total_count, cursor)
+
+
+@router.get("/contests/{contest_id}/mock-submissions/{submission_id}")
+@request_database
+def get_mock_submission_history(contest_id: str, submission_id: str, request: Request, response: Response):
+    contest, account_id = _mock_history_context(request, contest_id)
+    submission = store.get_owned_mock_submission(contest_id, submission_id, account_id)
+    if not submission:
+        raise not_found()
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Vary"] = "Authorization"
+    return ok(request, _mock_submission_payload(submission, include_source=True,
+        show_progress=contest.participant_progress_visible or contest.mock_judging_progress_visible))
+
+
 @router.get("/contests/{contest_id}/mock-submissions/{submission_id}/status:wait")
 async def wait_mock_submission_status(
     contest_id: str,
@@ -636,13 +704,16 @@ async def wait_mock_submission_status(
         problem = store.get_problem(submission.problem_id)
         if not problem:
             raise not_found()
-        participant, contest, _ = _allow_problem_view(request, contest_id, problem.division_id, checking_history=True)
+        participant, contest, account_id = _allow_problem_view(request, contest_id, problem.division_id, checking_history=True)
         if participant and participant.get("is_preview"):
             raise permission_denied("미리보기에서는 참가자 제출 기능을 사용해 주세요.")
         if not _is_ended(contest) or not contest.mock_judging_enabled:
             raise not_found()
         if contest.problem_access_after_end == ContestResourceAccess.PARTICIPANTS and not participant:
             raise authentication_required("Participant access token is required.")
+        owner = store.mock_submission_owner(submission_id)
+        if owner and owner != account_id:
+            raise not_found()
         return submission, _mock_submission_payload(submission,
             show_progress=contest.participant_progress_visible or contest.mock_judging_progress_visible), versions
 

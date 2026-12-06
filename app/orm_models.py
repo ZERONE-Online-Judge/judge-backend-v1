@@ -224,6 +224,8 @@ class SubmissionRow(Base):
     participant_team_id: Mapped[str | None] = mapped_column(ForeignKey("participant_teams.participant_team_id"), nullable=True, index=True)
     team_member_id: Mapped[str | None] = mapped_column(ForeignKey("team_members.team_member_id"), nullable=True, index=True)
     submission_kind: Mapped[str] = mapped_column(String(32), default="participant", index=True)
+    # The author is independent of later judge/rejudge requesters.
+    mock_owner_account_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     submitted_by_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     submitted_by_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     language: Mapped[str] = mapped_column(String(32))
