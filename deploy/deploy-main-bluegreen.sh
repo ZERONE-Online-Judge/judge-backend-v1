@@ -131,7 +131,7 @@ log "start verification worker against the deployed API"
 if [ -f "$DEPLOY_DIR/env/playground.env" ]; then
   log "update isolated verification playground"
   playground_image=$(python3 "$DEPLOY_DIR/playground_image.py")
-  docker build -f "$BACKEND_DIR/playground/Dockerfile.runner" -t "$playground_image" "$BACKEND_DIR/playground"
+  python3 "$DEPLOY_DIR/ensure_playground_image.py"
   python3 "$DEPLOY_DIR/configure-playground-env.py"
   compose --profile verification-playground up -d --build playground-control
 fi
