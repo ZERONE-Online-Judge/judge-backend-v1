@@ -10,7 +10,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-COPY vendor/zoj_lsp_auth-1.0.1-py3-none-any.whl vendor/zoj_lsp_auth.sha256 ./vendor/
+COPY vendor/zoj_lsp_auth-1.1.0-py3-none-any.whl vendor/zoj_lsp_auth.sha256 ./vendor/
 RUN cd vendor && sha256sum -c zoj_lsp_auth.sha256
 RUN pip install --no-cache-dir -r requirements.txt
 ENV TIKTOKEN_CACHE_DIR=/opt/tiktoken-cache

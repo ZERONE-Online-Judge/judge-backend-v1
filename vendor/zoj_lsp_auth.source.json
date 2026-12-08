@@ -1,0 +1,8 @@
+{
+  "package": "zoj-lsp-auth",
+  "version": "1.1.0",
+  "sourceRepository": "https://github.com/ZERONE-Online-Judge/core-services-v1",
+  "sourceCommit": "492e843ef455062c5832fe8e7dfb3174ab0af596",
+  "archive": "zoj_lsp_auth-1.1.0-py3-none-any.whl",
+  "sha256": "94e1c0eb25ab47a8d9703bfb54c3f39bc5f830bdcd5b163615b1e33aee06aa98"
+}

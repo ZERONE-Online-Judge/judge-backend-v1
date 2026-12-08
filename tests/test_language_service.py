@@ -123,8 +123,8 @@ def test_global_editor_uses_live_grants_for_all_first_stage_profiles_and_renewal
     problem = store.create_problem(contest.contest_id, division.division_id, "A", "Problem", "", 1000, 128, {}, 1)
     target = f'/api/contests/{contest.contest_id}/problems/{problem.problem_id}/language-service/session'
     auth = authorize(session["access_token"])
-    for profile in ("c99", "c11", "c17", "cpp14", "cpp17", "cpp20", "cpp23",
-                    "python311", "python313", "python314", "pypy3"):
+    assert set(ANALYSIS_PROFILE_IDS) == set(ACTIVE_LANGUAGES)
+    for profile in ANALYSIS_PROFILE_IDS:
         response = browser.post(target, headers=auth, json={"profileId": profile})
         assert response.status_code == 200, response.text
         data = response.json()["data"]
