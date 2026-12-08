@@ -1,20 +1,20 @@
 {
-  "version": "zoj-judge-environment-2026-12-05-v4",
-  "as_of": "2026-12-05",
-  "source": "Actual14GiB fleet RAM receipt + fresh PVE core/2GHz policies + independently audited v4 current-catalog single execution",
+  "version": "zoj-judge-environment-2026-12-08-v5",
+  "as_of": "2026-12-08",
+  "source": "Dedicated four-physical-core fleet layout and 14GiB inventory; solo language measurements retain their original configuration",
   "host": {
-    "cpu_model": "AMD EPYC 7452 32-Core Processor",
+    "cpu_model": "AMD EPYC 7452",
     "cpu_sockets": 2,
     "memory_capacity_gb": 256,
-    "memory_module_spec": "DDR4 32GiB × 8",
+    "memory_module_spec": "DDR4-2933 ECC",
     "memory_effective_rate_mt_s": 2933,
     "clock_policy": {
       "target_mhz": 2000,
-      "source": "pve01 acpi-cpufreq min=max 2000000kHz and per-policy boost=0 for 48 dedicated judge SMT threads",
+      "source": "verified dedicated judge CPU acpi-cpufreq min=max and boost disabled",
       "host_policy_independently_verified": true,
       "applies_to": "judge hardware threads only",
-      "dedicated_judge_physical_cores": 24,
-      "dedicated_judge_logical_threads": 48
+      "dedicated_judge_physical_cores": 48,
+      "dedicated_judge_logical_threads": 96
     },
     "physical_cores": 64,
     "logical_threads": 128
@@ -27,26 +27,26 @@
     "submission_slots_per_agent": 1,
     "planned_submission_slots": 12,
     "actual_count": 12,
-    "physical_cores_per_agent": 2,
-    "max_parallel_testcases": 24
+    "physical_cores_per_agent": 4,
+    "max_parallel_testcases": 36,
+    "allocated_physical_cores": 48,
+    "physical_host_cores_per_agent": 4
   },
   "scope_notes": [
-    "12대·12제출 슬롯의 구성 스냅샷입니다. 실제 온라인 에이전트와 배정 가능한 슬롯은 live judge status에서 별도로 확인합니다.",
-    "각 채점 VM은 두 물리 코어의 SMT 형제 스레드 네 개에 고정되어 있고, 제출별 두 테스트를 서로 다른 물리 코어에서 실행합니다. 각 제출의 테스트는 단일 스레드 프로그램 기준입니다.",
-    "채점 전용 48스레드에 2.0GHz min/max와 부스트 비활성화를 호스트에서 검증했습니다. 서비스 VM 및 호스트 전체의 부스트를 끈 설정이 아닙니다.",
-    "VM 할당은 4 vCPU·14GiB, 에이전트 컨테이너 상한은 3 CPU·12GiB입니다. 이 수치를 풀이 하나의 시간·메모리 제한으로 해석하지 않습니다.",
-    "3초·1024MiB는 에이전트 fallback입니다. 테스트 재정의, 언어별 명시 제한, 문제 기본값과 언어 보정이 우선합니다. 출력은 stdout와 stderr 각각 128MiB이며 Core 아티팩트·결과 전송 한도와 다릅니다.",
-    "DIMM 8개 × 32GiB 및 구성된 DDR4-2933 MT/s를 호스트 DMI로 조회했습니다. Linux MemTotal은 펌웨어·커널 예약으로 물리 256GiB보다 작습니다.",
-    "과거 Intel 장비·모의 에이전트·다른 슬롯 구성의 결과와 현재 실제 채점 큐 측정치를 섞지 않습니다. 실행 CPU 시간과 큐 대기·컴파일·전체 소요 시간도 구분합니다.",
-    "단일 실측은 한 노드의2CPU·8GiB 부모에서 테스트마다1CPU를 사용했습니다. VM14GiB·운영배포12GiB 상한과 측정 부모8GiB를 구분합니다."
+    "현재 언어 22종의 단일 실측은 한 노드에서 검증했습니다. 활성 연결 상태는 채점 현황에서 별도로 확인합니다.",
+    "각 VM의 4vCPU는 서로 다른 물리 코어 4개에 배정하며 메모리는 14GiB입니다. 테스트별 논리 CPU 1개를 사용합니다. VM 전체 자원이 개별 풀이에 할당되는 것은 아닙니다.",
+    "채점 전용 CPU의 최소·최대 2.0GHz와 부스트 해제를 직접 확인했습니다.",
+    "장착 DIMM 8개 × 32GB의 표기 속도와 펌웨어 설정 속도는 2933MT/s입니다. 이것은 실측 메모리 대역폭을 뜻하지 않습니다.",
+    "제출 슬롯은 노드별 1개이고 제출의 테스트는 최대 3개 병렬 실행합니다.",
+    "3초·1024MiB는 에이전트 fallback입니다. 테스트별 재정의·언어별 직접 설정·문제 기본값과 언어 보정이 우선합니다."
   ],
   "agent_configuration": {
-    "source": "Running production agent configuration and matching registered runtime revisions",
-    "container_cpus": 3,
+    "source": "verified deployment and per-node Docker resource inventory",
+    "container_cpus": 4,
     "container_memory": "12g",
     "submission_slots": 1,
-    "testcases_parallel_per_submission": 2,
-    "max_parallel_testcases_per_agent": 2,
+    "testcases_parallel_per_submission": 3,
+    "max_parallel_testcases_per_agent": 3,
     "sandbox_mode": "isolate",
     "fallback_time_seconds": 3,
     "fallback_memory_mb": 1024,
@@ -54,12 +54,13 @@
     "output_limit_bytes": 134217728,
     "poll_interval_seconds": 1,
     "long_poll_seconds": 20,
-    "container_cpuset": "0-2"
+    "container_cpuset": "0-3",
+    "container_memory_gib": 12
   },
   "runtime_verification": {
-    "agent_version": "0.4.0",
+    "agent_version": "0.4.2",
     "runtime_probe_nodes": 1,
-    "scope": "Native current-catalog single measured node; live fleet registration and rollout verification are separate",
+    "scope": "Current runtime identity; original solo measurements retain their recorded runtime",
     "active_languages": [
       "c99",
       "c11",
@@ -87,7 +88,7 @@
     "legacy_languages": [],
     "catalog_id": "boj-2026-12-v1",
     "catalog_digest": "f9b6de58b8caffa279232ab5c5f485f193a40a188fbd73a7c9112a072991d7af",
-    "native_runtime_fingerprint": "52c82cde3e0096a8c724f2dbd3a61ab1b110227b10a3bf4441904527474f7aec",
+    "native_runtime_fingerprint": "cc0d23c06ea611bb8c7400cca5c5780014cd0788baf1b875142c781ac42e209a",
     "isolate": "2.7",
     "registered_nodes": 12,
     "compiler_probe_evidence": "Actual22 profile compiler/standard sources passed; exact immutable toolchain catalog and current runtime fingerprint are pinned",
@@ -122,6 +123,8 @@
     "parent_memory_gib": 8,
     "testcase_cpus": 1,
     "requests_at_once": 1,
-    "memory_reservation_budget_mib": 6144
+    "memory_reservation_budget_mib": 6144,
+    "agent_version": "0.4.0",
+    "native_runtime_fingerprint": "52c82cde3e0096a8c724f2dbd3a61ab1b110227b10a3bf4441904527474f7aec"
   }
 }

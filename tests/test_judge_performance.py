@@ -20,7 +20,12 @@ def test_reference_preserves_raw_maxima_and_separates_vm_and_submission_limits()
     assert config["vm"]["memory_gib_per_agent"] == 14
     assert config["vm"]["submission_slots_per_agent"] == 1
     assert config["runtime_verification"]["runtime_probe_nodes"] == 1
-    assert config["agent_configuration"]["max_parallel_testcases_per_agent"] == 2
+    assert config["agent_configuration"]["max_parallel_testcases_per_agent"] == 3
+    assert config["vm"]["physical_cores_per_agent"] == 4
+    assert config["vm"]["max_parallel_testcases"] == 36
+    assert config["runtime_verification"]["agent_version"] == "0.4.2"
+    assert len(config["runtime_verification"]["versions"]) == 22
+    assert config["measurement_configuration"]["agent_version"] == "0.4.0"
     raw = json.loads((performance.DATA / "judge_tle_benchmark.json").read_text())
     assert len(raw["cases"]) == 88
     assert reference["benchmark"]["runtime_metric"] == "isolate_cpu_time_ms"

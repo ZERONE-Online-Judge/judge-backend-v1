@@ -5,9 +5,24 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     app_env: str = "development"
+    lsp_enabled: bool = False
+    lsp_signing_key: SecretStr | None = None
+    lsp_ws_url: str = ""
+
+    @model_validator(mode="after")
+    def check_lsp(self):
+        if self.lsp_enabled:
+            from zoj_lsp_auth import validate_configuration
+            validate_configuration(secret=self.lsp_signing_key.get_secret_value() if self.lsp_signing_key else "",
+                origin=self.public_base_url, web_socket_url=self.lsp_ws_url, production=self.app_env == "production",
+                other_secrets=[self.auth_token_secret, *(key.get_secret_value() for key in
+                    (self.sso_client_secret, self.core_judge_token, self.core_judge_worker_secret, self.editor_bridge_secret,
+                     self.editor_auth_bridge_secret, self.editor_mail_relay_secret,
+                     self.core_admin_token) if key)])
+        return self
     sso_api_url: str = ""
     sso_client_secret: SecretStr | None = None
     core_admin_token: SecretStr | None = None
