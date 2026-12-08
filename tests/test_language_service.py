@@ -159,3 +159,41 @@ def test_global_preview_lsp_renews_only_while_current_operation_grant_exists(sso
     revoked = browser.post(target, headers=auth, json={"profileId": "cpp17", "sessionId": data["sessionId"]})
     assert revoked.status_code in (403, 404), revoked.text
     assert "ticket" not in revoked.json().get("data", {})
+
+
+@pytest.mark.parametrize("role", ["legacy", "general", "owner", "viewer"])
+def test_contest_lsp_switch_blocks_new_sessions_and_renewal(context, role):
+    c = context
+    ticket = mint(c, auth=role).json()["data"]
+    store.update_contest_settings(c["cid"], lsp_enabled=False)
+    for sid in (None, ticket["sessionId"]):
+        denied = mint(c, auth=role, session_id=sid)
+        assert denied.status_code == 403, denied.text
+        assert denied.json()["error"]["code"] == "language_service_contest_disabled"
+    # Other assistance switches never disable LSP implicitly.
+    store.update_contest_settings(c["cid"], lsp_enabled=True, basic_io_template_enabled=False, fast_io_template_enabled=False)
+    assert mint(c, auth=role).status_code == 200
+
+
+def test_editor_tools_settings_are_independent_persisted_and_permission_checked(context):
+    from itertools import product
+    c = context
+    url = f'/api/operator/contests/{c["cid"]}/settings'
+    fields = ("lsp_enabled", "basic_io_template_enabled", "fast_io_template_enabled")
+    contest = store.get_contest(c["cid"])
+    assert all(getattr(contest, field) is True for field in fields)
+    for values in product((False, True), repeat=3):
+        patch = dict(zip(fields, values))
+        response = client.patch(url, headers=c["owner"], json=patch)
+        assert response.status_code == 200, response.text
+        assert {field: response.json()["data"][field] for field in fields} == patch
+        restored = store.get_contest(c["cid"])
+        assert {field: getattr(restored, field) for field in fields} == patch
+    # Partial updates preserve other choices, even after a fresh DB read.
+    client.patch(url, headers=c["owner"], json={"lsp_enabled": False})
+    current = store.get_contest(c["cid"])
+    assert current.lsp_enabled is False and current.basic_io_template_enabled and current.fast_io_template_enabled
+    denied = client.patch(url, headers=c["viewer"], json={"lsp_enabled": True})
+    assert denied.status_code == 403
+    assert store.get_contest(c["cid"]).lsp_enabled is False
+    assert client.patch(url, headers=c["owner"], json={"lsp_enabled": "false"}).status_code == 422

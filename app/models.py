@@ -172,6 +172,9 @@ class Contest(ContestProgrammingLanguages):
     problem_access_after_end: ContestResourceAccess = ContestResourceAccess.PRIVATE
     scoring_mode: Literal["icpc", "ioi"] = "icpc"
     scoring_mode_locked: bool = False
+    lsp_enabled: bool = True
+    basic_io_template_enabled: bool = True
+    fast_io_template_enabled: bool = True
     scoreboard_public_during_contest: bool = False
     hide_participation_counts_before_start: bool = False
     show_staff_credits_before_end: bool = True

@@ -156,6 +156,9 @@ class TeamMemberUpdateRequest(BaseModel):
 
 
 class ContestSettingsUpdateRequest(ContestProgrammingLanguages):
+    lsp_enabled: bool | None = Field(default=None, strict=True)
+    basic_io_template_enabled: bool | None = Field(default=None, strict=True)
+    fast_io_template_enabled: bool | None = Field(default=None, strict=True)
     scoring_mode: Literal["icpc", "ioi"] | None = None
     title: str | None = None
     organization_name: str | None = None

@@ -52,6 +52,8 @@ def _mint(contest_id, problem_id, body, request):
             account_id = "contest-member:" + str(participant["member"].team_member_id)
         if not account_id:
             raise authentication_required("ZOJ에 로그인해 주세요.")
+    if not contest.lsp_enabled:
+        raise AppError(403, "language_service_contest_disabled", "이 대회에서는 코드 도우미(LSP)를 사용할 수 없습니다.")
     profile = body["profileId"]
     if profile not in ACTIVE_LANGUAGES or not supports_analysis_profile(profile):
         raise AppError(422, "language_service_profile_unsupported", "지원하지 않는 분석 언어입니다.")
