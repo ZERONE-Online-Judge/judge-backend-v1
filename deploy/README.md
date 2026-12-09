@@ -174,13 +174,14 @@ judge status. The relay itself is excluded from the physical node count.
 For a private CA, place the CA certificate at `deploy/env/core-judge-ca.crt`
 and set `CORE_JUDGE_CA_FILE=/certs/core-judge-ca.crt` in `deploy/env/backend.env`.
 Merge the following mount into the optional `deploy/env/compose.override.yaml`
-alongside any existing overrides. The relay verifies the HTTPS hostname
-or IP against the Core certificate and uses the configured CA for this
-connection.
+alongside any existing overrides. Both API colors query prepared bundle
+status, and the bundle worker prepares disk bundles through Core. All four
+services must receive the CA. Each verifies the HTTPS hostname or IP against
+the Core certificate. The deployment preflight rejects missing CA mounts.
 
 ```yaml
 services:
-  core-judge-worker:
+  core-judge-worker: &core-judge-tls
     volumes:
       - type: bind
         source: ./env/core-judge-ca.crt
@@ -188,7 +189,15 @@ services:
         read_only: true
         bind:
           create_host_path: false
+  api-blue: *core-judge-tls
+  api-green: *core-judge-tls
+  bundle-worker: *core-judge-tls
 ```
+
+Merge these volumes with existing per-service volumes; do not replace other
+required mounts. After changing the override, recreate the active API and
+bundle worker as well as the relay. Confirm bundle status through the API,
+not only through a maintenance command in the relay container.
 
 When these settings are enabled, legacy judge nodes stop claiming new
 Contest submissions while continuing to report in-flight results. The relay

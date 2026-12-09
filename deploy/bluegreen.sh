@@ -8,6 +8,7 @@ UPSTREAM_FILE="$DEPLOY_DIR/nginx/api-upstream.conf"
 . "$DEPLOY_DIR/compose.sh"
 
 check_capacity() {
+  compose config --format json | python3 "$DEPLOY_DIR/core_judge_tls.py"
   compose config --format json | python3 "$DEPLOY_DIR/package_operation_storage.py"
   postgres_limit=$(compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SHOW max_connections"')
   compose config --format json | python3 "$DEPLOY_DIR/capacity_budget.py" --max-connections "$postgres_limit"
