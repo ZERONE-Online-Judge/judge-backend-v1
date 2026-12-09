@@ -71,6 +71,10 @@ class CoreFixture:
 
 @pytest.fixture
 def bridge(monkeypatch):
+    # These fixtures exercise the legacy optional bundle transport. Shared
+    # disk bundles have their own cross-service integration coverage.
+    from app.services import prepared_judging
+    monkeypatch.setattr(prepared_judging,'warm',lambda *args,**kwargs:None)
     monkeypatch.setattr(settings, "core_judge_api_url", "http://judge.test/api")
     monkeypatch.setattr(settings, "core_judge_token", SecretStr(TOKEN))
     monkeypatch.setattr(settings, "core_judge_worker_secret", SecretStr(SECRET))

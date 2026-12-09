@@ -6655,6 +6655,10 @@ class DbStore:
     def warm_problem_judge_bundle(
         self, contest_id: str, problem_id: str, *, expected_key: str | None = None,
     ) -> str | None:
+        if settings.core_judge_enabled:
+            from app.services.prepared_judging import warm,receipt_key
+            if warm(self,contest_id,problem_id,expected_key=expected_key):
+                return receipt_key(contest_id,problem_id)
         with self._session() as db:
             problem = db.scalar(select(ProblemRow).where(ProblemRow.problem_id == problem_id).with_for_update())
             if not problem or problem.contest_id != contest_id:
@@ -6734,6 +6738,19 @@ class DbStore:
                 .order_by(ProblemAssetRow.created_at)
             ).all()
             bundle_key = self._judge_bundle_key(contest_id, problem, active_set.testcase_set_id, testcase_rows, package_assets)
+            if settings.core_judge_enabled:
+                from app.services.prepared_judging import status as prepared_status
+                try:
+                    prepared=prepared_status(contest_id,problem_id)
+                except Exception:
+                    prepared=None
+                if prepared and prepared.get('problem_version_key')==bundle_key:
+                    ready=prepared['state']=='ready'
+                    current_status={'ready':'ready','failed':'failed','evicted':'missing','not_required':'missing'}.get(prepared['state'],'running')
+                    return {'ready':ready,'status':current_status,
+                        'storage_key':bundle_key,'size_bytes':prepared.get('size'),
+                        'testcase_set_id':active_set.testcase_set_id,'version_hash':prepared['key'],
+                        'queue':queue,'format':prepared['format'],'checker_state':prepared['checker_state']}
             size = object_storage.size_bytes(bundle_key)
             if size is not None and size <= MAX_INLINE_JUDGE_BUNDLE_BYTES:
                 status = "ready"

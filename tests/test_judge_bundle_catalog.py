@@ -96,3 +96,32 @@ def test_legacy_editor_bundle_retains_catalog_identity():
     value = json.loads(gzip.decompress(raw))
     assert (value["catalog_id"], value["catalog_digest"]) == (CATALOG_ID, CATALOG_DIGEST)
     assert value["testcases"][0]["input_text"] == "19 23\n"
+
+
+def test_large_bundle_warm_uses_shared_artifacts_and_status_without_inline_json(context,monkeypatch):
+    from app.settings import settings
+    from app.services import prepared_judging
+    monkeypatch.setattr(settings,'core_judge_api_url','http://judge.test/api')
+    monkeypatch.setattr(settings,'core_judge_token',__import__('pydantic').SecretStr('x'*32))
+    monkeypatch.setattr(settings,'core_judge_worker_secret',__import__('pydantic').SecretStr('y'*32))
+    from app.workers import core_judge
+    uploaded=[];requests=[]
+    class Client:
+        def __init__(self,http):pass
+        def upload(self,key,expected_hash=None):
+            uploaded.append(key);return 'artifact://'+expected_hash
+        def request(self,method,path,payload=None):
+            requests.append(payload)
+            return {'enabled':True,'key':'a'*64,'state':'pending','checker_state':'pending','format':'zoj-judge-disk-bundle-v1'}
+    monkeypatch.setattr(core_judge,'JudgeClient',Client)
+    content=b'x'*(20*1024**2);key='synthetic-large-input'
+    object_storage.write_bytes(key,content)
+    with context.sessions()as db:
+        case=db.scalar(select(CaseRow).where(CaseRow.testcase_set_id==context.setid,CaseRow.display_order==1))
+        case.input_storage_key=key;case.input_sha256=hashlib.sha256(content).hexdigest();db.commit()
+    saved=store.warm_problem_judge_bundle(context.cid,context.pid)
+    assert saved==prepared_judging.receipt_key(context.cid,context.pid)
+    assert key in uploaded
+    assert all('input_text'not in t for t in requests[0]['assignment']['testcases'])
+    assert len(json.dumps(requests[0]))<8192
+    assert json.loads(object_storage.read_bytes(saved))['key']=='a'*64
