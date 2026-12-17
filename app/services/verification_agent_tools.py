@@ -102,13 +102,13 @@ def make_manifest(context, evidence, references):
                 PurePosixPath(item["filename"]).name.lower() == "testlib.h"
                 or any(
                     f"/{role}/" in item["storage_key"]
-                    for role in ("checker", "validator", "package-resource")
+                    for role in ("checker", "validator", "interactor", "package-resource")
                 )
             ),
             "role": next(
                 (
                     role
-                    for role in ("validator", "checker", "package-resource")
+                    for role in ("validator", "checker", "interactor", "package-resource")
                     if f"/{role}/" in item["storage_key"]
                 ),
                 "reference",

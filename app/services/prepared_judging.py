@@ -36,10 +36,11 @@ def warm(store, contest_id, problem_id, *, expected_key=None):
             'package_files':[]}
         for a in assets:
             if is_editor_source_asset(a):continue
-            role=next((r for r in ('checker','package-resource')if f'/package-files/{r}/' in a.storage_key),None)
+            role=next((r for r in ('checker','interactor','package-resource')if f'/package-files/{r}/' in a.storage_key),None)
+            if role=='interactor' and a.asset_status!='active':continue
             if role:payload['package_files'].append({'role':role,'original_filename':a.original_filename,
                 'sha256':a.sha256,'storage_key':a.storage_key,
-                **(checker_metadata(a.original_filename,a.source_language)if role=='checker'else{})})
+                **(checker_metadata(a.original_filename,a.source_language)if role in {'checker','interactor'}else{})})
     from app.workers.core_judge import JudgeClient,_tls_verification
     with httpx.Client(verify=_tls_verification(),trust_env=False,follow_redirects=False) as http:
         client=JudgeClient(http)

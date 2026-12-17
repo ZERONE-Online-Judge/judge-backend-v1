@@ -525,3 +525,32 @@ def test_import_without_active_testcases_does_not_queue_an_unusable_bundle(conte
     pid=response.json()['data']['problem_id']
     status=store.problem_judge_bundle_status(c['cid'],pid)
     assert status['status']=='no_active_testcase_set' and status['queue'] is None
+
+
+def test_interactive_actor_survives_import_bundle_and_frozen_rejudge(context):
+    from app.services import rejudging
+    from app.judge_catalog import runtime_profile_id
+    c = context
+    key = f"contests/{c['cid']}/problems/{c['pid']}/package-files/interactor/dialogue.cpp"
+    source = b"// interactive"
+    object_storage.write_bytes(key, source)
+    store.create_problem_asset(c["cid"], c["pid"], "dialogue.cpp", key, "text/plain",
+                               len(source), hashlib.sha256(source).hexdigest(), source_language="cpp20")
+    content = export(c)
+    response = upload(c, content, "import")
+    assert response.status_code == 200, response.text
+    pid = response.json()["data"]["problem_id"]
+    key = store.warm_problem_judge_bundle(c["cid"], pid)
+    bundle = json.loads(gzip.decompress(object_storage.read_bytes(key)))
+    with SessionLocal() as db:
+        frozen = rejudging.context_snapshot(db, pid)[0]
+    assert frozen["interactive"]
+    for record in (frozen, bundle):
+        actor, = [a for a in record["package_files"] if a["role"] == "interactor"]
+        assert actor["original_filename"] == "dialogue.cpp"
+        assert actor["runtime_profile_id"] == runtime_profile_id("cpp20")
+
+    def duplicate(manifest, files):
+        actor = next(a for a in manifest["assets"] if a["category"] == "package-files/interactor")
+        manifest["assets"].append({**actor, "id": "asset-999", "original_filename": "second.cpp"})
+    assert upload(c, mutate_zip(content, duplicate)).status_code == 422

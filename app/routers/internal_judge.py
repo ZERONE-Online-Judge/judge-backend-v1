@@ -30,7 +30,7 @@ class RegisterNodeRequest(NodeCredentialRequest):
     @classmethod
     def supported_capabilities(cls, value):
         from app.judge_catalog import CATALOG_CAPABILITY
-        if any(item not in {CATALOG_CAPABILITY, "editor-execute-v1", editor_judging.FULL_VERIFICATION, editor_judging.REFERENCE_OUTPUT, verification_execution.CAPABILITY, SUBTASK_CAPABILITY, "judge-icpc-languages-v1", "editor-icpc-languages-v1", "judge-zoj-runtime-v1", "editor-zoj-runtime-v1"} for item in value):
+        if any(item not in {CATALOG_CAPABILITY, "editor-execute-v1", editor_judging.FULL_VERIFICATION, editor_judging.INTERACTIVE, editor_judging.REFERENCE_OUTPUT, verification_execution.CAPABILITY, SUBTASK_CAPABILITY, "judge-icpc-languages-v1", "editor-icpc-languages-v1", "judge-zoj-runtime-v1", "editor-zoj-runtime-v1"} for item in value):
             raise ValueError("Unsupported execution capability")
         return sorted(set(value))
 

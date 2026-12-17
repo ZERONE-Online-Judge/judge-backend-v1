@@ -41,6 +41,7 @@ MAX_BUNDLE_BYTES = 8 * 1024**2
 HASH = r"^[a-f0-9]{64}$"
 FULL_VERIFICATION = "editor-judge-full-v1"
 SUBTASKS = "zoj-judge-subtasks-v1"
+INTERACTIVE = "zoj-judge-interactive-v1"
 REFERENCE_OUTPUT = "editor-reference-output-v1"
 MAX_REFERENCE_OUTPUT_BYTES = 128 * 1024 * 1024
 MAX_CASE_OUTPUT_BYTES = 256 * 1024
@@ -121,7 +122,7 @@ def case_result_value(item):
 
 class Resource(Strict):
     name: str = Field(min_length=1, max_length=150)
-    role: Literal["checker", "package-resource"]
+    role: Literal["checker", "interactor", "package-resource"]
     source_language: JudgeLanguage | None = None
     runtime_profile_id: str | None = None
     sha256: str = Field(pattern=HASH)
@@ -198,6 +199,8 @@ def capabilities():
             "languages": list(DEFAULT_LANGUAGES),
             "full_suite_protocol": FULL_VERIFICATION,
             "subtask_protocol": SUBTASKS,
+            "interactive_protocol": INTERACTIVE,
+            "interactive_online_nodes": sum(INTERACTIVE in (n.execution_capabilities or []) and FULL_VERIFICATION in (n.execution_capabilities or []) and aware(n.last_heartbeat_at) >= now_utc() - timedelta(seconds=settings.judge_node_active_window_seconds) for n in nodes),
             "subtask_online_nodes": sum(SUBTASKS in (n.execution_capabilities or []) and FULL_VERIFICATION in (n.execution_capabilities or []) and RUNTIME_CAPABILITY in (n.execution_capabilities or []) and aware(n.last_heartbeat_at) >= now_utc() - timedelta(seconds=settings.judge_node_active_window_seconds) for n in nodes),
             "reference_output_protocol": REFERENCE_OUTPUT,
             "reference_output_online_nodes": sum(REFERENCE_OUTPUT in (n.execution_capabilities or []) and aware(n.last_heartbeat_at) >= now_utc() - timedelta(seconds=settings.judge_node_active_window_seconds) for n in nodes),
@@ -234,6 +237,9 @@ def create(email, source, fingerprint):
             raise ValueError("runtime_profile_mismatch")
         if len({c.index for c in snapshot.testcases}) != len(snapshot.testcases):
             raise ValueError("Duplicate testcase order")
+        actors = sum(r.role == "interactor" for r in snapshot.resources)
+        if actors > 1 or (actors and snapshot.reference_output):
+            raise ValueError("Exactly one interactor and normal judge mode are required")
         if sum(r.role == "checker" for r in snapshot.resources) != 1 or len({r.name for r in snapshot.resources}) != len(snapshot.resources):
             raise ValueError("Exactly one checker and unique resource filenames are required")
         hashes = {snapshot.source.sha256}
@@ -243,7 +249,7 @@ def create(email, source, fingerprint):
             raise ValueError("Snapshot files do not match the manifest")
         content = {}
         for resource in snapshot.resources:
-            if resource.role == "checker":
+            if resource.role in {"checker", "interactor"}:
                 expected = checker_metadata(resource.name, resource.source_language)
                 if resource.runtime_profile_id != expected["runtime_profile_id"]:
                     raise ValueError("runtime_profile_mismatch")
@@ -261,6 +267,8 @@ def create(email, source, fingerprint):
     except (ValueError, KeyError, UnicodeError, zipfile.BadZipFile, RuntimeError, ValidationError) as error:
         raise AppError(422, "editor_judge_snapshot_invalid", "채점 자료 형식·파일 무결성을 확인하세요.") from error
     caps = capabilities()
+    if any(r.role == "interactor" for r in snapshot.resources) and not caps.get("interactive_online_nodes"):
+        raise AppError(503, "interactive_agents_unavailable", "인터랙티브 채점기가 연결되지 않았습니다.")
     if snapshot.scoring_mode == "ioi":
         if not snapshot.collect_all_results:
             raise AppError(422, "editor_subtask_scope", "부분 점수 검증은 모든 테스트 결과를 수집해야 합니다.")
@@ -301,7 +309,7 @@ def create(email, source, fingerprint):
         case_refs = [{"display_order": c.index, "input_storage_key": prefix + c.input_sha,
                       "output_storage_key": prefix + c.answer_sha} for c in sorted(snapshot.testcases, key=lambda c: c.index)]
         resources = [{"original_filename": r.name, "role": r.role, "storage_key": prefix + r.sha256,
-                      "sha256": r.sha256, **({"source_language": r.source_language, "runtime_profile_id": r.runtime_profile_id} if r.role == "checker" else {})} for r in snapshot.resources]
+                      "sha256": r.sha256, **({"source_language": r.source_language, "runtime_profile_id": r.runtime_profile_id} if r.role in {"checker", "interactor"} else {})} for r in snapshot.resources]
         hashes = sorted({sha for c in snapshot.testcases for sha in (c.input_sha, c.answer_sha)} | {r.sha256 for r in snapshot.resources})
         written = [*([] if bundle_key is None else [bundle_key]), *(prefix + sha for sha in hashes)]
         row = existing
@@ -315,6 +323,7 @@ def create(email, source, fingerprint):
                                "collect_all_results": snapshot.collect_all_results,
                                "scoring_mode": snapshot.scoring_mode,
                                "reference_output": snapshot.reference_output,
+                               "interactive": any(r.role == "interactor" for r in snapshot.resources),
                                "bundle_key": bundle_key, "base_bundle_key": bundle_key, "excluded_orders": [],
                                "testcases": case_refs,
                                "dataset_storage_keys": list(written),
@@ -509,6 +518,8 @@ def claim_jobs(node_id, node_secret, max_count, session_factory=None):
             query = query.where(Run.payload["language"].as_string().not_in(NEW_LANGUAGES))
         if FULL_VERIFICATION not in (node.execution_capabilities or []):
             query = query.where(Run.payload["collect_all_results"].as_boolean().is_not(True))
+        if INTERACTIVE not in (node.execution_capabilities or []):
+            query = query.where(Run.payload["interactive"].as_boolean().is_not(True))
         if SUBTASKS not in (node.execution_capabilities or []):
             query = query.where(Run.payload["scoring_mode"].as_string().is_distinct_from("ioi"))
         if REFERENCE_OUTPUT not in (node.execution_capabilities or []):

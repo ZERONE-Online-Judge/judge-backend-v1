@@ -6316,6 +6316,10 @@ class DbStore:
             from app.services import verification_execution
             full_verification = select(VerificationExecutionRow.submission_id).where(
                 VerificationExecutionRow.submission_id == JudgeJobRow.submission_id).exists()
+            interactive_problem = select(ProblemAssetRow.asset_id).where(
+                ProblemAssetRow.problem_id == SubmissionRow.problem_id,
+                ProblemAssetRow.storage_key.contains("/package-files/interactor/"),
+                ProblemAssetRow.asset_status == "active").exists()
             scanned_ids = set()
             while len(jobs) < safe_max_count:
                 db.flush()
@@ -6327,6 +6331,8 @@ class DbStore:
                     .where(JudgeJobRow.status == JudgeJobStatus.PENDING.value)
                     .where(SubmissionRow.language_catalog == CATALOG_ID, SubmissionRow.language_catalog_digest == CATALOG_DIGEST)
                     .where(JudgeJobRow.judge_job_id.not_in(scanned_ids))
+                    .where(~(interactive_problem | rejudging.is_interactive_job())
+                           if "zoj-judge-interactive-v1" not in (node.execution_capabilities or []) else True)
                     .where(~full_verification if verification_execution.CAPABILITY not in (node.execution_capabilities or []) else True)
                     .where(SubmissionRow.language.in_(LANGUAGES if RUNTIME_CAPABILITY in (node.execution_capabilities or []) else [lang for lang in LANGUAGES if lang not in NEW_LANGUAGES]))
                     .order_by(sql_case((is_ai_trial, 2), (rejudging.is_job(), 1), else_=0), JudgeJobRow.queue_position)
@@ -6385,10 +6391,10 @@ class DbStore:
                                 .order_by(ProblemAssetRow.created_at)
                             ).all()
                             for asset in package_assets:
-                                if is_editor_source_asset(asset):
+                                if is_editor_source_asset(asset) or ("/package-files/interactor/" in asset.storage_key and asset.asset_status != "active"):
                                     continue
                                 role = None
-                                for candidate in ("package-resource", "checker", "validator"):
+                                for candidate in ("package-resource", "checker", "interactor", "validator"):
                                     if f"/package-files/{candidate}/" in asset.storage_key:
                                         role = candidate
                                         break
@@ -6442,7 +6448,7 @@ class DbStore:
                             {
                                 **_asset(asset).model_dump(mode="json"),
                                 "role": role,
-                                **(checker_metadata(asset.original_filename, asset.source_language) if role == "checker" else {}),
+                                **(checker_metadata(asset.original_filename, asset.source_language) if role in {"checker", "interactor"} else {}),
                                 **({} if core_references else {"url": object_storage.internal_presigned_get_url(asset.storage_key)}),
                             }
                             for role, asset in package_role_assets
@@ -6508,9 +6514,9 @@ class DbStore:
     ) -> str:
         role_assets: list[tuple[str, ProblemAssetRow]] = []
         for asset in package_assets:
-            if is_editor_source_asset(asset):
+            if is_editor_source_asset(asset) or ("/package-files/interactor/" in asset.storage_key and asset.asset_status != "active"):
                 continue
-            for role in ("package-resource", "checker", "validator"):
+            for role in ("package-resource", "checker", "interactor", "validator"):
                 if f"/package-files/{role}/" in asset.storage_key:
                     role_assets.append((role, asset))
                     break
@@ -6550,9 +6556,9 @@ class DbStore:
     ) -> str | None:
         role_assets: list[tuple[str, ProblemAssetRow]] = []
         for asset in package_assets:
-            if is_editor_source_asset(asset):
+            if is_editor_source_asset(asset) or ("/package-files/interactor/" in asset.storage_key and asset.asset_status != "active"):
                 continue
-            for role in ("package-resource", "checker", "validator"):
+            for role in ("package-resource", "checker", "interactor", "validator"):
                 if f"/package-files/{role}/" in asset.storage_key:
                     role_assets.append((role, asset))
                     break
@@ -6636,7 +6642,7 @@ class DbStore:
                     "storage_key": asset.storage_key,
                     "original_filename": asset.original_filename,
                     "sha256": asset.sha256,
-                    **(checker_metadata(asset.original_filename, asset.source_language) if role == "checker" else {}),
+                    **(checker_metadata(asset.original_filename, asset.source_language) if role in {"checker", "interactor"} else {}),
                     "inline_bytes_b64": base64.b64encode(blob).decode("ascii"),
                 }
             )

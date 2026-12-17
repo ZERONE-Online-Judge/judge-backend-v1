@@ -649,3 +649,31 @@ def test_reference_keeps_full_output_without_expanding_verification_capture(data
     ordinary_request = claim(identity)[0]
     oversized = report(ordinary, ordinary_request['lease_token'], testcase_results=[evidence, case_result(7)])
     assert oversized.status_code == 409
+
+
+def test_interaction_cannot_fall_back_to_an_old_worker(database):
+    def change(doc, files):
+        doc["collect_all_results"] = True
+        doc["resources"].append({"name": "actor.cpp", "role": "interactor",
+            "sha256": doc["resources"][0]["sha256"], "source_language": "cpp20",
+            "runtime_profile_id": runtime_profile_id("cpp20")})
+    body = snapshot(change=change)
+    identity = node()
+    response = submit(body)
+    assert response.status_code == 503 and response.json()["error"]["code"] == "interactive_agents_unavailable"
+
+    def update(extra):
+        with database() as db:
+            db.get(JudgeNodeRow, identity).execution_capabilities = [
+                judging.FULL_VERIFICATION, judging.RUNTIME_CAPABILITY, *extra]
+            db.commit()
+
+    update([judging.INTERACTIVE])
+    result = submit(body)
+    assert result.status_code == 202, result.text
+    update([])
+    assert claim(identity) == []
+    update([judging.INTERACTIVE])
+    job, = claim(identity)
+    actor, = [a for a in job["package_files"] if a["role"] == "interactor"]
+    assert actor["runtime_profile_id"] == runtime_profile_id("cpp20")

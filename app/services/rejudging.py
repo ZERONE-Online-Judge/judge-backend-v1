@@ -66,12 +66,15 @@ def context_snapshot(db, problem_id):
         ProblemAssetRow.problem_id == problem_id,
         ProblemAssetRow.storage_key.contains("/package-files/"),
     ).order_by(ProblemAssetRow.asset_id).with_for_update()))
+    from app.services.package_builder import is_editor_source_asset
     files = []
     for asset in assets:
-        for role in ("package-resource", "checker", "validator"):
+        if is_editor_source_asset(asset) or ("/package-files/interactor/" in asset.storage_key and asset.asset_status != "active"):
+            continue
+        for role in ("package-resource", "checker", "interactor", "validator"):
             if f"/package-files/{role}/" in asset.storage_key:
                 files.append({**_asset(asset).model_dump(mode="json"), "role": role,
-                              **(checker_metadata(asset.original_filename, asset.source_language) if role == "checker" else {})})
+                              **(checker_metadata(asset.original_filename, asset.source_language) if role in {"checker", "interactor"} else {})})
                 break
     from app.orm_models import ContestRow
     contest = db.get(ContestRow, problem.contest_id)
@@ -81,6 +84,7 @@ def context_snapshot(db, problem_id):
         "testcase_set": _testcase_set(active).model_dump(mode="json") if active else None,
         "testcases": [_testcase(case).model_dump(mode="json") for case in cases],
         "package_files": files,
+        "interactive": any(f["role"] == "interactor" for f in files),
     }
     return context, problem, active, cases
 
@@ -111,6 +115,12 @@ def item_for_job(db, job_id):
 
 def is_job():
     return select(Item.judge_job_id).where(Item.judge_job_id == JudgeJobRow.judge_job_id).exists()
+
+
+def is_interactive_job():
+    return select(Item.judge_job_id).join(Batch, Batch.rejudging_id == Item.rejudging_id).where(
+        Item.judge_job_id == JudgeJobRow.judge_job_id, Batch.judge_context["interactive"].as_boolean().is_(True)
+    ).exists()
 
 
 def active_for_submission(db, submission_id):
@@ -242,8 +252,9 @@ def claim_payload(db, job, submission, item, *, core_references=False):
     """Use the immutable manifest for references or fresh direct-agent URLs."""
     batch = db.get(Batch, item.rejudging_id)
     context = deepcopy(batch.judge_context)
+    context.pop("interactive", None)
     for asset in context.get("package_files", []):
-        if asset.get("role") == "checker":
+        if asset.get("role") in {"checker", "interactor"}:
             asset.update(checker_metadata(asset["original_filename"], asset.get("source_language")))
     if not core_references:
         bundle_key = context.pop("bundle_storage_key", None)

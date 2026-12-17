@@ -37,6 +37,7 @@ class PackageBuildError(ValueError):
 
 PACKAGE_ROLES = {
     "checker",
+    "interactor",
     "validator",
     "package-resource",
 }

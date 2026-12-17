@@ -108,7 +108,7 @@ class ArchiveAsset(ArchiveModel):
 
     @model_validator(mode="after")
     def checker_profile(self):
-        if self.category == "package-files/checker":
+        if self.category in {"package-files/checker", "package-files/interactor"}:
             profile = checker_metadata(self.original_filename, self.source_language)
             if self.runtime_profile_id is not None and self.runtime_profile_id != profile["runtime_profile_id"]:
                 raise ValueError("runtime_profile_mismatch")
@@ -227,6 +227,13 @@ def _unique_json(pairs):
 
 
 def _validate_references(manifest: Manifest):
+    actors = [a for a in manifest.assets if a.category == "package-files/interactor" and a.asset_status == "active"]
+    if actors:
+        checkers = [a for a in manifest.assets if a.category == "package-files/checker" and a.asset_status == "active"]
+        from app.services.package_builder import is_editor_source_asset
+        if (len(actors) != 1 or len(checkers) != 1 or actors[0].original_filename == checkers[0].original_filename
+                or any(is_editor_source_asset(a) for a in [*actors, *checkers])):
+            raise invalid("인터랙티브 문제는 Interactor와 Checker를 각각 하나씩 지정하세요.")
     validate_statement_fields(manifest.problem.default_statement_language,
         manifest.problem.statement_translations, manifest.problem.editorial_translations)
     files = {file.path: file for file in manifest.files}

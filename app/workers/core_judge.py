@@ -33,7 +33,7 @@ from app.settings import settings
 LOGGER = logging.getLogger(__name__)
 NODE = core_judge_status.RELAY_NODE_NAME
 CAPABILITIES = [CATALOG_CAPABILITY, "judge-zoj-runtime-v1", "judge-icpc-languages-v1", editor_judging.FULL_VERIFICATION,
-                editor_judging.SUBTASKS, verification_execution.CAPABILITY]
+                editor_judging.SUBTASKS, editor_judging.INTERACTIVE, verification_execution.CAPABILITY]
 CHUNK_BYTES = 1024 * 1024
 PREPARATION_WORKERS = 2
 ARTIFACT_CACHE_SECONDS = 30
@@ -302,6 +302,8 @@ def send_assignment(node_id, secret, entry, client, original):
             return None
         assignment = materialize(original, client, warm_missing=queue == "normal")
         capabilities = [CATALOG_CAPABILITY]
+        if any(f.get("role") == "interactor" for f in assignment.get("package_files", [])):
+            capabilities.append(editor_judging.INTERACTIVE)
         language = assignment.get("submission", {}).get("language")
         assignment.update(assignment_profile(language))
         if assignment.get("scoring_mode") == "ioi":
