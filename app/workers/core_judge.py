@@ -10,6 +10,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
+from contextvars import ContextVar
 from itertools import islice
 from pathlib import Path
 from threading import Event, Lock, Thread
@@ -31,6 +32,8 @@ from app.settings import settings
 
 
 LOGGER = logging.getLogger(__name__)
+# Materialization runs concurrently on one shared HTTP client.
+cache_job = ContextVar("cache_job", default=None)
 NODE = core_judge_status.RELAY_NODE_NAME
 CAPABILITIES = [CATALOG_CAPABILITY, "judge-zoj-runtime-v1", "judge-icpc-languages-v1", editor_judging.FULL_VERIFICATION,
                 editor_judging.SUBTASKS, editor_judging.INTERACTIVE, verification_execution.CAPABILITY]
@@ -72,6 +75,8 @@ class JudgeClient:
         if path == "/health":
             return self.http.get(self.base + path).is_success
         headers = self.headers.copy()
+        if path.startswith("/artifacts/") and cache_job.get():
+            headers["X-ZOJ-Judge-Job-Id"] = cache_job.get()
         if length is not None:
             headers["Content-Length"] = str(length)
         if source_job_id is not None:
@@ -337,7 +342,11 @@ def send_assignment(node_id, secret, entry, client, original):
         except Exception:
             forget(dispatch_id)
             return None
-        assignment = materialize(original, client, warm_missing=queue == "normal")
+        context = cache_job.set(dispatch_id)
+        try:
+            assignment = materialize(original, client, warm_missing=queue == "normal")
+        finally:
+            cache_job.reset(context)
         capabilities = [CATALOG_CAPABILITY]
         if any(f.get("role") == "interactor" for f in assignment.get("package_files", [])):
             capabilities.append(editor_judging.INTERACTIVE)

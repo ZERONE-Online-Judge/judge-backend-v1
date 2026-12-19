@@ -33,6 +33,7 @@ class CoreFixture:
         self.artifacts = {}
         self.jobs = {}
         self.assignments = {}
+        self.cache_lookups = []
         self.source_jobs = {}
         self.detached_results = {}
         self.max_artifact_bytes = None
@@ -42,6 +43,7 @@ class CoreFixture:
         path = request.url.path.removeprefix("/api/judge/v1/contest")
         assert path != request.url.path
         if path == "/artifacts/lookup":
+            self.cache_lookups.append(request.headers.get("X-ZOJ-Judge-Job-Id"))
             hashes = json.loads(request.read())["hashes"]
             return httpx.Response(200, json={"data": {"present": sorted(set(hashes) & self.artifacts.keys())}})
         if path.startswith("/artifacts/"):
@@ -122,6 +124,8 @@ def test_contest_core_scores_testcases_and_preserves_staged_rejudge(context, bri
     relay.reconcile(node, SECRET, entry, client)
     job_id = entry.dispatch_id
     submitted = fake.assignments[job_id]
+    assert fake.cache_lookups == [job_id]
+    assert relay.cache_job.get() is None
     with context.sessions() as db:
         assert submitted["assignment"]["problem"]["contest_title"] == db.get(ContestRow, context.cid).title
     assert fake.source_jobs[job_id] == entry.job_id
