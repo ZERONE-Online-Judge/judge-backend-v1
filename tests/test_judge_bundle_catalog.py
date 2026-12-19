@@ -242,3 +242,43 @@ def test_protection_tracks_extension_and_rebuilds_after_end(context, monkeypatch
         db.commit()
     prep.schedule(store)
     assert len(paths) == 2
+
+
+def test_protected_edit_repairs_previous_without_replacing_latest(context, monkeypatch):
+    from app.services import prepared_judging as prep
+    from app.settings import settings
+    from app.workers import core_judge
+    from pydantic import SecretStr
+    monkeypatch.setattr(settings, 'core_judge_api_url', 'http://judge.test/api')
+    monkeypatch.setattr(settings, 'core_judge_token', SecretStr('x'*32))
+    monkeypatch.setattr(settings, 'core_judge_worker_secret', SecretStr('y'*32))
+    monkeypatch.setattr(prep, 'protection_end', lambda contest: 2100000000)
+    posts, protected = [], []
+    class Client:
+        def __init__(self, http): pass
+        def prime(self, payload): return set()
+        def upload(self, key, expected_hash, **kwargs): return 'artifact://'+expected_hash
+        def request(self, method, path, payload=None):
+            if method == 'GET':
+                return {'state': 'ready'}
+            if payload:
+                files = payload['assignment']['package_files']
+                posts.append((path, files))
+                return {'enabled': True, 'key': ('b' if files else 'a') * 64}
+            protected.append(path)
+            return {'healthy': len(protected) == 1 or 'b'*64 in path}
+    monkeypatch.setattr(core_judge, 'JudgeClient', Client)
+    cid, pid = context.cid, context.pid
+    assert prep.warm(store, cid, pid)['key'] == 'a'*64
+    checker(context, 'cpp17')
+    client = Client(None)
+    assert not prep.check_copy(store, client, cid, pid, 2100000000)
+    assert prep.warm(store, cid, pid)['key'] == 'b'*64
+    assert prep.warm(store, cid, pid)['key'] == 'b'*64
+    receipt = prep.read_receipt(cid, pid)
+    assert len(receipt['protected_versions']) == 2
+    assert prep.check_copy(store, client, cid, pid, 2100000020)
+    assert all(url.endswith('until=2100000020') for url in protected[-2:])
+    assert posts[-1] == ('/prepared?distribute=false&protect_until=2100000020', [])
+    assert prep.read_receipt(cid, pid) == receipt
+    assert 'protected_versions' not in prep.status(cid, pid)
