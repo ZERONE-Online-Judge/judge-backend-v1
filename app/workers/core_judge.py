@@ -21,7 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError, TimeoutError as DatabasePoolTimeout
 
 from app.language_limits import agent_problem
 from app.models import JUDGE_FINAL_STATUSES, JudgeJobStatus, SubmissionStatus, now_utc
-from app.orm_models import CoreJudgeDispatchRow, JudgeJobRow
+from app.orm_models import ContestRow, CoreJudgeDispatchRow, JudgeJobRow
 from app.services import core_judge_status, editor_judging, rejudging, verification_execution
 from app.services.errors import TestcaseResultsInvalid
 from app.services.judging_inputs import MAX_INLINE_JUDGE_BUNDLE_BYTES, individual_judge_files_marker
@@ -202,6 +202,10 @@ def persist_claims(node_id, secret, slots):
             live = db.scalar(select(JudgeJobRow).where(JudgeJobRow.judge_job_id == job_id).with_for_update())
             if not active(live, node_id, lease):
                 continue
+            if isinstance(assignment.get("problem"), dict) and assignment.get("contest_id"):
+                title = db.scalar(select(ContestRow.title).where(ContestRow.contest_id == assignment["contest_id"]))
+                if title:
+                    assignment["problem"]["contest_title"] = title
             bulk = assignment.get("submission", {}).get("submission_kind") != "participant" or bool(rejudging.item_for_job(db, job_id))
             db.add(CoreJudgeDispatchRow(job_id=job_id, dispatch_id=dispatch_id, lease_token=lease,
                                         assignment=assignment, queue="bulk" if bulk else "normal"))

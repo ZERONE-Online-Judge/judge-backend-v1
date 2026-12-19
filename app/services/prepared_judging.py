@@ -167,6 +167,8 @@ def warm(store, contest_id, problem_id, *, expected_key=None):
         current_key=store._judge_bundle_key(contest_id,problem,active.testcase_set_id,cases,assets) if active else None
         if not cases or (expected_key and current_key!=expected_key):return None
         contest = db.get(ContestRow, contest_id)
+        labels = {"title": problem.title, "problem_code": problem.problem_code,
+                  "contest_title": contest.title if contest else ""}
         until = protection_end(contest)
         distribute = (contest and contest.status in LIVE and
                       aware(contest.start_at) - LEAD <= now_utc() < aware(contest.end_at))
@@ -186,6 +188,7 @@ def warm(store, contest_id, problem_id, *, expected_key=None):
     with httpx.Client(verify=_tls_verification(),trust_env=False,follow_redirects=False) as http:
         client=JudgeClient(http)
         version = upload_sources(client, payload)
+        payload["problem"].update(labels)
         with store._session() as db:
             if current_version(store,db,contest_id,problem_id) != current_key:
                 return None

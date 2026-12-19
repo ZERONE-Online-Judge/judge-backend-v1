@@ -13,7 +13,7 @@ from pydantic import SecretStr, ValidationError
 from sqlalchemy.exc import TimeoutError as DatabasePoolTimeout
 
 from app.models import StaffAccount
-from app.orm_models import TeamMemberRow, VerificationExecutionRow
+from app.orm_models import ContestRow, TeamMemberRow, VerificationExecutionRow
 from app.services import rejudging, store as store_service
 from app.services.core_judge_actors import resolve_judge_actors
 from app.services.storage import object_storage
@@ -122,6 +122,8 @@ def test_contest_core_scores_testcases_and_preserves_staged_rejudge(context, bri
     relay.reconcile(node, SECRET, entry, client)
     job_id = entry.dispatch_id
     submitted = fake.assignments[job_id]
+    with context.sessions() as db:
+        assert submitted["assignment"]["problem"]["contest_title"] == db.get(ContestRow, context.cid).title
     assert fake.source_jobs[job_id] == entry.job_id
     assert "judge_job_id" not in submitted["assignment"]
     assert submitted["queue"] == "normal"

@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from app.judge_catalog import ACTIVE_LANGUAGES, CATALOG_DIGEST, CATALOG_ID, runtime_profile_id
-from app.orm_models import ProblemAssetRow, ProblemRow, TestcaseRow as CaseRow
+from app.orm_models import ContestRow, ProblemAssetRow, ProblemRow, TestcaseRow as CaseRow
 from app.services.judging_inputs import MAX_INLINE_JUDGE_BUNDLE_BYTES, individual_judge_files_marker
 from app.services.storage import object_storage
 from app.services.store import store
@@ -262,6 +262,11 @@ def test_protected_edit_repairs_previous_without_replacing_latest(context, monke
             if method == 'GET':
                 return {'state': 'ready'}
             if payload:
+                with context.sessions() as db:
+                    problem = payload['assignment']['problem']
+                    assert problem['contest_title'] == db.get(ContestRow, context.cid).title
+                    assert problem['title'] == db.get(ProblemRow, context.pid).title
+                    assert problem['problem_code'] == db.get(ProblemRow, context.pid).problem_code
                 files = payload['assignment']['package_files']
                 posts.append((path, files))
                 return {'enabled': True, 'key': ('b' if files else 'a') * 64}
