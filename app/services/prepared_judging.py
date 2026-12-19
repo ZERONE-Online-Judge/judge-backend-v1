@@ -2,6 +2,7 @@
 from datetime import timedelta, timezone
 import hashlib
 import json
+import logging
 
 import httpx
 from sqlalchemy import select
@@ -16,7 +17,33 @@ from app.settings import settings
 
 
 LEAD = timedelta(minutes=30)
+GRACE = timedelta(hours=24)
+LOGGER = logging.getLogger(__name__)
 LIVE = (ContestStatus.OPEN.value, ContestStatus.SCHEDULED.value, ContestStatus.RUNNING.value)
+
+
+PROTECTED = (*LIVE, ContestStatus.ENDED.value, ContestStatus.FINALIZED.value, ContestStatus.ARCHIVED.value)
+
+
+def protection_end(contest):
+    if not contest or not contest.end_at or contest.status not in PROTECTED:
+        return None
+    until = aware(contest.end_at) + GRACE
+    return int(until.timestamp()) if until > now_utc() else None
+
+
+def check_copy(client, cid, pid, until):
+    receipt = receipt_key(cid, pid)
+    if object_storage.size_bytes(receipt) is None:
+        return False
+    try:
+        key = json.loads(object_storage.read_bytes(receipt)).get("key")
+    except (ValueError, AttributeError):
+        return False
+    if not isinstance(key, str) or len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+        return False
+    reply = client.request("POST", f"/prepared/{key}/protect?until={until}")
+    return bool(reply and reply.get("healthy"))
 
 
 def aware(date):
@@ -32,16 +59,36 @@ def schedule(store):
             BundleWarmQueueItemRow.status.in_(("running", "succeeded")),
             BundleWarmQueueItemRow.bundle_storage_key.is_(None),
         ).order_by(BundleWarmQueueItemRow.started_at.desc()).limit(1).scalar_subquery()
-        rows = db.execute(select(ContestRow.contest_id, ContestRow.start_at, ProblemRow.problem_id, last)
+        rows = db.execute(select(ContestRow.contest_id, ContestRow.start_at, ContestRow.end_at, ProblemRow.problem_id, last)
                           .join(ProblemRow, ProblemRow.contest_id == ContestRow.contest_id)
-                          .where(ContestRow.status.in_(LIVE), ContestRow.deleted_at.is_(None),
-                                 ContestRow.start_at <= now + LEAD, ContestRow.end_at > now,
+                          .where(ContestRow.status.in_(PROTECTED), ContestRow.deleted_at.is_(None),
+                                 ContestRow.end_at > now - GRACE,
                                  select(TestcaseSetRow.testcase_set_id).where(
                                      TestcaseSetRow.problem_id == ProblemRow.problem_id,
                                      TestcaseSetRow.is_active.is_(True)).exists())).all()
-    for cid, start, pid, started in rows:
-        if not started or aware(started) < aware(start) - LEAD:
+    checks = []
+    for cid, start, end, pid, started in rows:
+        upcoming = aware(start) - LEAD
+        if now >= upcoming and (not started or aware(started) < upcoming):
             store.enqueue_bundle_warm(cid, pid)
+        elif settings.core_judge_enabled and (started or now >= upcoming):
+            checks.append((cid, pid, int((aware(end) + GRACE).timestamp())))
+    if not checks:
+        return
+    # Do not hold database locks across storage or Core requests. A temporary
+    # outage is not evidence that every package has disappeared.
+    from app.workers.core_judge import JudgeClient, _tls_verification
+    with httpx.Client(verify=_tls_verification(), trust_env=False, follow_redirects=False) as http:
+        client = JudgeClient(http)
+        for cid, pid, until in checks:
+            try:
+                if not check_copy(client, cid, pid, until):
+                    store.enqueue_bundle_warm(cid, pid)
+            except httpx.TransportError:
+                LOGGER.warning("Core unreachable during contest cache check")
+                break
+            except Exception:
+                LOGGER.exception("Could not verify contest bundle %s/%s", cid, pid)
 
 
 def current_version(store, db, contest_id, problem_id):
@@ -77,6 +124,7 @@ def warm(store, contest_id, problem_id, *, expected_key=None):
         current_key=store._judge_bundle_key(contest_id,problem,active.testcase_set_id,cases,assets) if active else None
         if not cases or (expected_key and current_key!=expected_key):return None
         contest = db.get(ContestRow, contest_id)
+        until = protection_end(contest)
         distribute = (contest and contest.status in LIVE and
                       aware(contest.start_at) - LEAD <= now_utc() < aware(contest.end_at))
         payload={**assignment_profile('cpp17'),'submission':{'submission_id':'prepare','submission_kind':'bundle_warm','language':'cpp17','source_code':''},
@@ -105,6 +153,8 @@ def warm(store, contest_id, problem_id, *, expected_key=None):
             if current_version(store,db,contest_id,problem_id) != current_key:
                 return None
         endpoint = '/prepared' if distribute else '/prepared?distribute=false'
+        if until:
+            endpoint += ('&' if '?' in endpoint else '?') + f'protect_until={until}'
         result=client.request('POST',endpoint,{'id':'prepare-'+version,'assignment':payload})
     if result.get('enabled'):
         result['source_version']=version

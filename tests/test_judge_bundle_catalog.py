@@ -133,6 +133,11 @@ def test_schedule_coalesces_only_eligible_contests(context):
     from app.models import ContestStatus, now_utc
     from app.orm_models import ContestRow
     from app.services.prepared_judging import schedule
+    with context.sessions() as db:
+        row = db.get(ContestRow, context.cid)
+        row.start_at = now_utc() - timedelta(days=3)
+        row.end_at = now_utc() - timedelta(days=2)
+        db.commit()
     schedule(store)
     assert not store.claim_bundle_warm_jobs()
     now = now_utc()
@@ -178,7 +183,7 @@ def test_modified_problem_does_not_publish_a_stale_receipt(context, monkeypatch)
         def prime(self,payload):return set()
         def upload(self,key,expected_hash,**kwargs):return 'artifact://'+expected_hash
         def request(self,method,path,payload):
-            assert path == '/prepared?distribute=false'
+            assert path.startswith('/prepared?distribute=false&protect_until=')
             with context.sessions() as db:
                 db.get(ProblemRow,context.pid).time_limit_ms += 100
                 db.commit()
@@ -187,3 +192,53 @@ def test_modified_problem_does_not_publish_a_stale_receipt(context, monkeypatch)
     monkeypatch.setattr(core_judge,'JudgeClient',Client)
     assert prepared_judging.warm(store,context.cid,context.pid) is None
     assert object_storage.read_bytes(key) == b'new'
+
+
+def test_protection_tracks_extension_and_rebuilds_after_end(context, monkeypatch):
+    from datetime import timedelta
+    from app.models import ContestStatus, now_utc
+    from app.orm_models import ContestRow
+    from app.services import prepared_judging as prep
+    from app.settings import settings
+    from app.workers import core_judge
+    from pydantic import SecretStr
+
+    monkeypatch.setattr(settings, 'core_judge_api_url', 'http://judge.test/api')
+    monkeypatch.setattr(settings, 'core_judge_token', SecretStr('x'*32))
+    monkeypatch.setattr(settings, 'core_judge_worker_secret', SecretStr('y'*32))
+    now = now_utc()
+    paths = []
+    class Client:
+        def __init__(self, http): pass
+        def request(self, method, path):
+            paths.append(path)
+            return {"healthy":len(paths) == 1}
+    monkeypatch.setattr(core_judge, 'JudgeClient', Client)
+    with context.sessions() as db:
+        row = db.get(ContestRow, context.cid)
+        row.start_at = now - timedelta(hours=2)
+        row.end_at = now - timedelta(hours=1)
+        row.status = ContestStatus.ENDED.value
+        assert prep.protection_end(row) == int((now + timedelta(hours=23)).timestamp())
+        db.commit()
+    prep.schedule(store)
+    [job] = store.claim_bundle_warm_jobs()
+    store.complete_bundle_warm_job(job[0])
+    object_storage.write_bytes(prep.receipt_key(context.cid,context.pid), json.dumps({'key':'a'*64}).encode())
+    prep.schedule(store)
+    assert not store.claim_bundle_warm_jobs()
+    assert paths[-1].endswith('/protect?until='+str(int((now+timedelta(hours=23)).timestamp())))
+    with context.sessions() as db:
+        row = db.get(ContestRow, context.cid)
+        row.end_at = now + timedelta(hours=4)
+        row.status = ContestStatus.RUNNING.value
+        db.commit()
+    prep.schedule(store)
+    assert paths[-1].endswith('/protect?until='+str(int((now+timedelta(hours=28)).timestamp())))
+    assert len(store.claim_bundle_warm_jobs()) == 1
+    with context.sessions() as db:
+        row = db.get(ContestRow, context.cid)
+        row.end_at = now - timedelta(hours=25)
+        db.commit()
+    prep.schedule(store)
+    assert len(paths) == 2
