@@ -6064,11 +6064,16 @@ class DbStore:
 
     def enqueue_bundle_warm(self, contest_id: str, problem_id: str) -> None:
         with self._session() as db:
+            # Changes while another version is running need one follow-up.
+            if not db.scalar(select(ProblemRow.problem_id).where(ProblemRow.problem_id == problem_id,
+                             ProblemRow.contest_id == contest_id).with_for_update()):
+                return
             duplicate_pending = db.scalar(
                 select(BundleWarmQueueItemRow.bundle_warm_queue_id).where(
                     BundleWarmQueueItemRow.contest_id == contest_id,
                     BundleWarmQueueItemRow.problem_id == problem_id,
-                    BundleWarmQueueItemRow.status.in_(["pending", "running"]),
+                    BundleWarmQueueItemRow.status == "pending",
+                    BundleWarmQueueItemRow.bundle_storage_key.is_(None),
                 )
             )
             if duplicate_pending:
@@ -6776,11 +6781,12 @@ class DbStore:
                 "queue": queue,
             }
 
-    def claim_bundle_warm_jobs(self, limit: int = 10) -> list[tuple[str, str, str, int, str | None]]:
+    def claim_bundle_warm_jobs(self, limit: int = 10, *, settle_seconds: int = 0) -> list[tuple[str, str, str, int, str | None]]:
         with self._session() as db:
             rows = db.scalars(
                 select(BundleWarmQueueItemRow)
-                .where(BundleWarmQueueItemRow.status == "pending")
+                .where(BundleWarmQueueItemRow.status == "pending",
+                       BundleWarmQueueItemRow.created_at <= now_utc() - timedelta(seconds=settle_seconds))
                 .order_by(BundleWarmQueueItemRow.created_at)
                 .limit(limit)
                 .with_for_update(skip_locked=True)

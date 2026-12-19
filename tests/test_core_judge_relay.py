@@ -41,6 +41,9 @@ class CoreFixture:
         assert request.headers.get("authorization") == "Bearer " + TOKEN
         path = request.url.path.removeprefix("/api/judge/v1/contest")
         assert path != request.url.path
+        if path == "/artifacts/lookup":
+            hashes = json.loads(request.read())["hashes"]
+            return httpx.Response(200, json={"data": {"present": sorted(set(hashes) & self.artifacts.keys())}})
         if path.startswith("/artifacts/"):
             checksum = path.split("/")[-1]
             if request.method == "HEAD":
@@ -457,3 +460,21 @@ def test_core_concurrent_upload_shares_one_read(bridge, monkeypatch):
         assert first.result(timeout=5) == second.result(timeout=5) == "artifact://" + checksum
     assert opened == ["first/key"]
     assert list(fake.artifacts) == [checksum]
+
+
+def test_contest_hash_lookup_avoids_per_file_head_and_repeats(bridge, monkeypatch):
+    fake, client = bridge
+    calls = []
+    request = client.request
+    def count(method, path, *args, **kwargs):
+        calls.append((method, path))
+        return request(method, path, *args, **kwargs)
+    monkeypatch.setattr(client, 'request', count)
+    hashes = [hashlib.sha256(str(i).encode()).hexdigest() for i in range(120)]
+    fake.artifacts.update({h: b'' for h in hashes})
+    cases = [{"input_sha256": a, "output_sha256": b, "input_storage_key": a, "output_storage_key": b}
+             for a,b in zip(hashes[::2],hashes[1::2])]
+    for _ in range(2):
+        job = relay.materialize({"testcases":cases}, client)
+        assert job["testcases"][-1]["output_url"] == "artifact://" + hashes[-1]
+    assert calls == [("POST", "/artifacts/lookup")]

@@ -147,4 +147,12 @@ if [ "$active" = "blue" ] || [ "$active" = "green" ]; then
   "$BLUEGREEN" stop "$active"
 fi
 
+# Only unused BuildKit layers on the dedicated deployment builder.
+# Keep recent builds, release images, containers and data volumes intact.
+if docker buildx prune --help 2>/dev/null | grep -q -- '--max-used-space'; then
+  log "trim unused build cache older than seven days"
+  docker buildx prune --builder default --force --filter 'until=168h' \
+    --max-used-space 16GB --reserved-space 8GB || log "build cache trimming deferred"
+fi
+
 log "deployment complete: active=$target release=$release_version"

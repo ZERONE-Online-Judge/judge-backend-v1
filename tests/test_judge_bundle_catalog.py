@@ -108,7 +108,8 @@ def test_large_bundle_warm_uses_shared_artifacts_and_status_without_inline_json(
     uploaded=[];requests=[]
     class Client:
         def __init__(self,http):pass
-        def upload(self,key,expected_hash=None):
+        def prime(self,assignment):return set()
+        def upload(self,key,expected_hash=None,**kwargs):
             uploaded.append(key);return 'artifact://'+expected_hash
         def request(self,method,path,payload=None):
             requests.append(payload)
@@ -125,3 +126,64 @@ def test_large_bundle_warm_uses_shared_artifacts_and_status_without_inline_json(
     assert all('input_text'not in t for t in requests[0]['assignment']['testcases'])
     assert len(json.dumps(requests[0]))<8192
     assert json.loads(object_storage.read_bytes(saved))['key']=='a'*64
+
+
+def test_schedule_coalesces_only_eligible_contests(context):
+    from datetime import timedelta
+    from app.models import ContestStatus, now_utc
+    from app.orm_models import ContestRow
+    from app.services.prepared_judging import schedule
+    schedule(store)
+    assert not store.claim_bundle_warm_jobs()
+    now = now_utc()
+    with context.sessions() as db:
+        row = db.get(ContestRow, context.cid)
+        row.status = ContestStatus.SCHEDULED.value
+        row.start_at = now + timedelta(hours=1)
+        row.end_at = now + timedelta(hours=2)
+        db.commit()
+    schedule(store)
+    assert not store.claim_bundle_warm_jobs()
+    with context.sessions() as db:
+        row = db.get(ContestRow, context.cid)
+        row.start_at = now + timedelta(minutes=15)
+        db.commit()
+    schedule(store)
+    schedule(store)
+    assert not store.claim_bundle_warm_jobs(settle_seconds=30)
+    [job] = store.claim_bundle_warm_jobs()
+    schedule(store)
+    assert not store.claim_bundle_warm_jobs()
+    # An edit during the upload reserves one follow-up, not one per edit.
+    for _ in range(3):
+        store.enqueue_bundle_warm(context.cid, context.pid)
+    store.complete_bundle_warm_job(job[0])
+    [second] = store.claim_bundle_warm_jobs()
+    store.complete_bundle_warm_job(second[0])
+    schedule(store)
+    assert not store.claim_bundle_warm_jobs()
+
+
+def test_modified_problem_does_not_publish_a_stale_receipt(context, monkeypatch):
+    from app.services import prepared_judging
+    from app.settings import settings
+    from app.workers import core_judge
+    from pydantic import SecretStr
+    monkeypatch.setattr(settings,'core_judge_api_url','http://judge.test/api')
+    monkeypatch.setattr(settings,'core_judge_token',SecretStr('x'*32))
+    monkeypatch.setattr(settings,'core_judge_worker_secret',SecretStr('y'*32))
+    key = prepared_judging.receipt_key(context.cid,context.pid)
+    class Client:
+        def __init__(self,http):pass
+        def prime(self,payload):return set()
+        def upload(self,key,expected_hash,**kwargs):return 'artifact://'+expected_hash
+        def request(self,method,path,payload):
+            assert path == '/prepared?distribute=false'
+            with context.sessions() as db:
+                db.get(ProblemRow,context.pid).time_limit_ms += 100
+                db.commit()
+            object_storage.write_bytes(key, b'new')
+            return {'enabled':True,'key':'a'*64}
+    monkeypatch.setattr(core_judge,'JudgeClient',Client)
+    assert prepared_judging.warm(store,context.cid,context.pid) is None
+    assert object_storage.read_bytes(key) == b'new'

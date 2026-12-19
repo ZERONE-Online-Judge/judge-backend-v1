@@ -105,7 +105,39 @@ class JudgeClient:
         with self.artifact_lock:
             self.artifacts.clear()
 
-    def upload(self, key, expected_hash=None):
+    def prime(self, assignment):
+        """Check a whole immutable batch before reading any MinIO objects."""
+        hashes = {case.get(side + "_sha256") for case in assignment.get("testcases", ())
+                  for side in ("input", "output") if not isinstance(case.get(side + "_text"), str)}
+        hashes.update(item.get("sha256") for item in assignment.get("package_files", ())
+                      if "inline_bytes_b64" not in item)
+        now = time.monotonic()
+        with self.artifact_lock:
+            hashes = sorted(h for h in hashes if h and self.artifacts.get(h, (0,))[0] <= now)
+        missing = set()
+        for offset in range(0, len(hashes), 2000):
+            chunk = hashes[offset:offset + 2000]
+            try:
+                reply = self.request("POST", "/artifacts/lookup", {"hashes": chunk})
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code not in (404, 405):
+                    raise
+                break  # A previous Core release still supports individual HEAD.
+            if not isinstance(reply, dict) or not isinstance(reply.get("present"), list):
+                break
+            present = set(reply["present"])
+            if not present.issubset(chunk):
+                raise DispatchRejected("Unexpected artifact lookup result")
+            missing.update(set(chunk) - present)
+            with self.artifact_lock:
+                for checksum in present:
+                    self.artifacts[checksum] = (now + ARTIFACT_CACHE_SECONDS, checksum)
+                    self.artifacts.move_to_end(checksum)
+                while len(self.artifacts) > ARTIFACT_CACHE_SIZE:
+                    self.artifacts.popitem(last=False)
+        return missing
+
+    def upload(self, key, expected_hash=None, *, missing=()):
         identity = expected_hash or key
         with self.artifact_lock:
             cached = self.artifacts.get(identity)
@@ -119,7 +151,7 @@ class JudgeClient:
             return "artifact://" + pending.result()
 
         try:
-            checksum = self._upload(key, expected_hash, cached[1] if cached else None)
+            checksum = self._upload(key, expected_hash, cached[1] if cached else None, expected_hash in missing)
             with self.artifact_lock:
                 self.artifacts[identity] = (time.monotonic() + ARTIFACT_CACHE_SECONDS, checksum)
                 self.artifacts.move_to_end(identity)
@@ -132,9 +164,9 @@ class JudgeClient:
             raise
         return "artifact://" + checksum
 
-    def _upload(self, key, expected_hash, cached_hash):
+    def _upload(self, key, expected_hash, cached_hash, missing=False):
         known_hash = expected_hash or cached_hash
-        if known_hash and self.request("HEAD", "/artifacts/" + known_hash):
+        if known_hash and not missing and self.request("HEAD", "/artifacts/" + known_hash):
             return known_hash
         digest = hashlib.sha256()
         with object_storage.open_reader(key) as source, tempfile.SpooledTemporaryFile(max_size=CHUNK_BYTES) as copy:
@@ -270,15 +302,16 @@ def materialize(assignment, client, *, warm_missing=False):
             job["bundle_url"] = client.upload(key)
         except ArtifactTooLarge:
             bundled = False
+    missing = client.prime(job)
     for case in cases:
         for name in ("input", "output"):
             case.pop(name + "_url", None)
             if not isinstance(case.get(name + "_text"), str):
-                case[name + "_url"] = client.upload(case[name + "_storage_key"], case.get(name + "_sha256"))
+                case[name + "_url"] = client.upload(case[name + "_storage_key"], case.get(name + "_sha256"), missing=missing)
     for asset in job.get("package_files", []):
         asset.pop("url", None)
         if "inline_bytes_b64" not in asset:
-            asset["url"] = client.upload(asset["storage_key"], asset.get("sha256"))
+            asset["url"] = client.upload(asset["storage_key"], asset.get("sha256"), missing=missing)
     return job
 
 

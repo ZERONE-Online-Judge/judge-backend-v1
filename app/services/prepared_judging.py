@@ -1,4 +1,5 @@
 """Prewarm the shared disk bundle without loading testcase bytes into RAM."""
+from datetime import timedelta, timezone
 import hashlib
 import json
 
@@ -7,10 +8,56 @@ from sqlalchemy import select
 
 from app.checker_profiles import checker_metadata
 from app.judge_catalog import assignment_profile
-from app.orm_models import ProblemRow, ProblemAssetRow, TestcaseSetRow, TestcaseRow
+from app.models import ContestStatus, now_utc
+from app.orm_models import BundleWarmQueueItemRow, ContestRow, ProblemRow, ProblemAssetRow, TestcaseSetRow, TestcaseRow
 from app.services.package_builder import is_editor_source_asset
 from app.services.storage import object_storage
 from app.settings import settings
+
+
+LEAD = timedelta(minutes=30)
+LIVE = (ContestStatus.OPEN.value, ContestStatus.SCHEDULED.value, ContestStatus.RUNNING.value)
+
+
+def aware(date):
+    return date if date.tzinfo else date.replace(tzinfo=timezone.utc)
+
+
+def schedule(store):
+    """One pass on worker startup and once a minute, including after rescheduling."""
+    now = now_utc()
+    with store._session() as db:
+        last = select(BundleWarmQueueItemRow.started_at).where(
+            BundleWarmQueueItemRow.problem_id == ProblemRow.problem_id,
+            BundleWarmQueueItemRow.status.in_(("running", "succeeded")),
+            BundleWarmQueueItemRow.bundle_storage_key.is_(None),
+        ).order_by(BundleWarmQueueItemRow.started_at.desc()).limit(1).scalar_subquery()
+        rows = db.execute(select(ContestRow.contest_id, ContestRow.start_at, ProblemRow.problem_id, last)
+                          .join(ProblemRow, ProblemRow.contest_id == ContestRow.contest_id)
+                          .where(ContestRow.status.in_(LIVE), ContestRow.deleted_at.is_(None),
+                                 ContestRow.start_at <= now + LEAD, ContestRow.end_at > now,
+                                 select(TestcaseSetRow.testcase_set_id).where(
+                                     TestcaseSetRow.problem_id == ProblemRow.problem_id,
+                                     TestcaseSetRow.is_active.is_(True)).exists())).all()
+    for cid, start, pid, started in rows:
+        if not started or aware(started) < aware(start) - LEAD:
+            store.enqueue_bundle_warm(cid, pid)
+
+
+def current_version(store, db, contest_id, problem_id):
+    problem = db.scalar(select(ProblemRow).where(ProblemRow.problem_id == problem_id,
+                                                ProblemRow.contest_id == contest_id).with_for_update())
+    if not problem:
+        return None
+    active = db.scalar(select(TestcaseSetRow).where(TestcaseSetRow.problem_id == problem_id,
+                                                   TestcaseSetRow.is_active.is_(True)))
+    if not active:
+        return None
+    cases = db.scalars(select(TestcaseRow).where(TestcaseRow.testcase_set_id == active.testcase_set_id)
+                       .order_by(TestcaseRow.display_order)).all()
+    assets = db.scalars(select(ProblemAssetRow).where(ProblemAssetRow.problem_id == problem_id,
+                        ProblemAssetRow.storage_key.contains('/package-files/')).order_by(ProblemAssetRow.created_at)).all()
+    return store._judge_bundle_key(contest_id, problem, active.testcase_set_id, cases, assets)
 
 
 def receipt_key(contest_id, problem_id):
@@ -28,7 +75,10 @@ def warm(store, contest_id, problem_id, *, expected_key=None):
         assets=db.scalars(select(ProblemAssetRow).where(ProblemAssetRow.problem_id==problem_id,
             ProblemAssetRow.storage_key.contains('/package-files/')).order_by(ProblemAssetRow.created_at)).all()
         current_key=store._judge_bundle_key(contest_id,problem,active.testcase_set_id,cases,assets) if active else None
-        if expected_key and current_key!=expected_key:return None
+        if not cases or (expected_key and current_key!=expected_key):return None
+        contest = db.get(ContestRow, contest_id)
+        distribute = (contest and contest.status in LIVE and
+                      aware(contest.start_at) - LEAD <= now_utc() < aware(contest.end_at))
         payload={**assignment_profile('cpp17'),'submission':{'submission_id':'prepare','submission_kind':'bundle_warm','language':'cpp17','source_code':''},
             'problem':{'problem_id':problem_id},'testcases':[{'display_order':c.display_order,
                 'input_storage_key':c.input_storage_key,'input_sha256':c.input_sha256,
@@ -44,17 +94,26 @@ def warm(store, contest_id, problem_id, *, expected_key=None):
     from app.workers.core_judge import JudgeClient,_tls_verification
     with httpx.Client(verify=_tls_verification(),trust_env=False,follow_redirects=False) as http:
         client=JudgeClient(http)
+        missing = client.prime(payload)
         for case in payload['testcases']:
             for field in ('input','output'):
-                case[field+'_url']=client.upload(case[field+'_storage_key'],case[field+'_sha256'])
+                case[field+'_url']=client.upload(case[field+'_storage_key'],case[field+'_sha256'], missing=missing)
         for item in payload['package_files']:
-            item['url']=client.upload(item['storage_key'],item['sha256'])
+            item['url']=client.upload(item['storage_key'],item['sha256'], missing=missing)
         version=hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
-        result=client.request('POST','/prepared',{'id':'prepare-'+version,'assignment':payload})
+        with store._session() as db:
+            if current_version(store,db,contest_id,problem_id) != current_key:
+                return None
+        endpoint = '/prepared' if distribute else '/prepared?distribute=false'
+        result=client.request('POST',endpoint,{'id':'prepare-'+version,'assignment':payload})
     if result.get('enabled'):
         result['source_version']=version
         result['problem_version_key']=current_key
-        object_storage.write_bytes(receipt_key(contest_id,problem_id),json.dumps(result).encode())
+        # Serialize receipt updates with problem changes, never around uploads or HTTP calls.
+        with store._session() as db:
+            if current_version(store,db,contest_id,problem_id) != current_key:
+                return None
+            object_storage.write_bytes(receipt_key(contest_id,problem_id),json.dumps(result).encode())
         return result
     return None
 
