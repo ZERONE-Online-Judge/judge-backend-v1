@@ -109,7 +109,7 @@ def _case(item):
         "runtime_ms": item.get("runtime_ms"), "memory_kb": item.get("memory_kb"),
         "output": raw[:65536].decode("utf-8", "replace"),
         "truncated": bool(item.get("output_truncated") or len(raw) > 65536),
-        "error": _diagnostic(item.get("judge_message"))[-8192:] if status == "runtime_error" else "",
+        "error": _diagnostic(item.get("judge_message")) if status == "runtime_error" else "",
     }
 
 
@@ -130,6 +130,6 @@ def progress(job_id, run, fetch_result):
         "status": status, "done": status not in ACTIVE,
         "current": run.get("progress_current") or len(cases),
         "cases": [_case(c) for c in sorted(cases, key=lambda c: c["index"])],
-        "error": _diagnostic(result.get("compile_message") or result.get("judge_message"))[-16384:]
+        "error": _diagnostic(result.get("compile_message") or result.get("judge_message"))
                  if status == "compile_error" else "",
     }
