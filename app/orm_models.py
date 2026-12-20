@@ -30,6 +30,7 @@ class ContestRow(Base):
     problem_access_after_end: Mapped[str] = mapped_column(String(32), default="private")
     scoring_mode: Mapped[str] = mapped_column(String(16), default="icpc", server_default="icpc")
     allowed_languages: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    sample_tests_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     lsp_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     basic_io_template_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     fast_io_template_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))

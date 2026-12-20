@@ -1,3 +1,5 @@
+from app import sample_runs
+from app.language_limits import agent_problem
 from app.judge_languages import LANGUAGES, require_allowed
 from app.source_limits import SourceCode
 from app.services.request_sessions import request_database
@@ -583,6 +585,80 @@ def problem_assets(contest_id: str, problem_id: str, request: Request):
         request,
         [{**asset.model_dump(mode="json"), "download_url": object_storage.presigned_get_url(asset.storage_key, participant_member_id=member_id)} for asset in assets],
     )
+
+
+class SampleRequest(SubmissionCreateRequest):
+    statement_language: str | None = Field(default=None, max_length=100)
+
+
+def _sample_context(contest_id, problem_id, request, token=None):
+    problem = store.get_problem(problem_id)
+    if not problem or problem.contest_id != contest_id:
+        raise not_found()
+    participant, contest, account = _allow_problem_view(request, contest_id, problem.division_id, submitting=True)
+    if not contest.sample_tests_enabled:
+        raise not_found()
+    if not participant and not account:
+        raise authentication_required("로그인이 필요합니다.")
+    if not (participant and participant.get("is_preview")):
+        if _is_ended(contest):
+            if not contest.mock_judging_enabled:
+                raise not_found()
+        elif not participant or contest.status != ContestStatus.RUNNING:
+            raise permission_denied("현재 예제를 실행할 수 없습니다.")
+    if not settings.core_judge_token or not settings.core_judge_api_url:
+        raise AppError(503, "runner_unavailable", "예제 실행을 사용할 수 없습니다.")
+    actor = account or participant["member"].team_member_id
+    try:
+        signed, job_id = sample_runs.ticket(
+            settings.core_judge_token.get_secret_value(), ["contest", contest_id, problem_id, actor], token)
+    except ValueError:
+        raise not_found() from None
+    return problem, contest, actor, signed, job_id
+
+
+def _sample_call(method, path, payload=None):
+    import httpx
+    from app.workers.core_judge import JudgeClient, DispatchRejected, _tls_verification
+
+    try:
+        with httpx.Client(verify=_tls_verification(), trust_env=False) as http:
+            return JudgeClient(http).request(method, path, payload)
+    except (httpx.HTTPError, OSError, DispatchRejected) as error:
+        raise AppError(503, "runner_unavailable", "예제 실행 서버에 연결하지 못했습니다.") from error
+
+
+@router.post("/contests/{contest_id}/problems/{problem_id}/sample-runs", status_code=202)
+def start_sample_run(contest_id: str, problem_id: str, payload: SampleRequest, request: Request):
+    problem, contest, actor, signed, job_id = _sample_context(contest_id, problem_id, request)
+    if payload.language not in LANGUAGES or not payload.source_code.strip():
+        raise AppError(422, "invalid_sample", "언어와 소스 코드를 확인해 주세요.")
+    require_allowed(problem, payload.language, contest.allowed_languages)
+    version = problem.statement_translations.get(payload.statement_language)
+    pairs = sample_runs.examples(version.statement if version else "", problem.statement)
+    if not pairs:
+        raise AppError(422, "no_samples", "실행할 수 있는 입출력 예제가 없습니다.")
+    if sample_runs.throttle(actor):
+        raise AppError(429, "too_fast", "잠시 후 다시 실행해 주세요.")
+    target = agent_problem({
+        "problem_id": problem_id, "title": problem.title, "problem_code": problem.problem_code,
+        "time_limit_ms": problem.time_limit_ms, "memory_limit_mb": problem.memory_limit_mb,
+        "language_resource_limits": problem.language_resource_limits,
+    })
+    _sample_call("POST", "/jobs", sample_runs.job(job_id, payload.language, payload.source_code, target, pairs))
+    return ok(request, {"token": signed, "examples": pairs})
+
+
+@router.get("/contests/{contest_id}/problems/{problem_id}/sample-runs/{token}")
+def read_sample_run(contest_id: str, problem_id: str, token: str, request: Request, response: Response):
+    *_, job_id = _sample_context(contest_id, problem_id, request, token)
+    path = "/jobs/" + job_id
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return ok(request, sample_runs.progress(job_id, _sample_call("GET", path),
+                                               lambda: _sample_call("GET", path + "/result")))
+    except LookupError:
+        raise not_found() from None
 
 
 @router.post("/contests/{contest_id}/problems/{problem_id}/submissions")

@@ -156,6 +156,7 @@ class TeamMemberUpdateRequest(BaseModel):
 
 
 class ContestSettingsUpdateRequest(ContestProgrammingLanguages):
+    sample_tests_enabled: bool | None = Field(default=None, strict=True)
     lsp_enabled: bool | None = Field(default=None, strict=True)
     basic_io_template_enabled: bool | None = Field(default=None, strict=True)
     fast_io_template_enabled: bool | None = Field(default=None, strict=True)
