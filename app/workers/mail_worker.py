@@ -49,7 +49,7 @@ def _send_smtp_mail(recipient_email: str, subject: str, body_text: str, body_htm
                 maintype="image",
                 subtype="png",
                 cid="<zoj-wordmark>",
-                filename="zerone-online-judge.png",
+                filename="zoj.png",
             )
 
     with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=settings.smtp_timeout_seconds) as smtp:
@@ -83,7 +83,7 @@ def _send_resend_mail(recipient_email: str, subject: str, body_text: str, body_h
         if "cid:zoj-wordmark" in body_html and LOGO_PATH.exists():
             params["attachments"] = [
                 {
-                    "filename": "zerone-online-judge.png",
+                    "filename": "zoj.png",
                     "content": base64.b64encode(LOGO_PATH.read_bytes()).decode("ascii"),
                     "content_id": "zoj-wordmark",
                     "content_type": "image/png",

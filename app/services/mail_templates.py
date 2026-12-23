@@ -137,7 +137,7 @@ def render_branded_email(
                 <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                   <tr>
                     <td width="52" valign="middle"><a href="{home_url}" style="text-decoration:none"><img src="cid:zoj-wordmark" alt="ZOJ" width="38" height="42" style="display:block;border:0;width:38px;height:42px;color:#6d54d8;font-size:14px;font-weight:700"></a></td>
-                    <td valign="middle" style="color:#394157;font-size:12px;font-weight:600;line-height:1.6">Zerone Online Judge<br><span style="color:#858b9a;font-size:10px;font-weight:400;letter-spacing:1px">CODE. CHALLENGE. GROW.</span></td>
+                    <td valign="middle" style="color:#394157;font-size:12px;font-weight:600;line-height:1.6">ZOJ<br><span style="color:#858b9a;font-size:10px;font-weight:400;letter-spacing:1px">CODE. CHALLENGE. GROW.</span></td>
                   </tr>
                 </table>
               </td>
@@ -161,7 +161,7 @@ def render_branded_email(
               <td align="center" style="padding:24px 12px 0;color:#858b9a;font-size:11px;line-height:1.9">
                 ZOJ에서 보내드리는 안내 메일입니다.<br>
                 이 메일은 자동 발송되어 회신을 확인하기 어렵습니다.<br>
-                <a href="{home_url}" style="display:inline-block;margin-top:10px;color:#6c6584;font-size:11px;text-decoration:none">Zerone Online Judge &#8599;</a>
+                <a href="{home_url}" style="display:inline-block;margin-top:10px;color:#6c6584;font-size:11px;text-decoration:none">ZOJ &#8599;</a>
               </td>
             </tr>
           </table>

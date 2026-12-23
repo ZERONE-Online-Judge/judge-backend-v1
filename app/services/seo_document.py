@@ -94,12 +94,12 @@ def _head(metadata: dict) -> str:
         _meta("og:image", image, property=True),
         _meta("og:image:width", "1200", property=True),
         _meta("og:image:height", "630", property=True),
-        _meta("og:image:alt", "ZOJ · Zerone Online Judge", property=True),
+        _meta("og:image:alt", "ZOJ", property=True),
         _meta("twitter:card", "summary_large_image"),
         _meta("twitter:title", metadata["title"]),
         _meta("twitter:description", metadata["description"]),
         _meta("twitter:image", image),
-        _meta("twitter:image:alt", "ZOJ · Zerone Online Judge"),
+        _meta("twitter:image:alt", "ZOJ"),
     ]
     if metadata["structured_data"]:
         tags.append('<script type="application/ld+json" id="zoj-structured-data">'
@@ -127,7 +127,7 @@ def _public_content(metadata: dict) -> str:
     return (
         '<main id="zoj-public-summary" style="max-width:72rem;margin:auto;padding:3rem 1.5rem;'
         'font-family:system-ui,sans-serif;line-height:1.8;color:#172033">'
-        '<a href="/" aria-label="ZOJ 홈">ZOJ · Zerone Online Judge</a>'
+        '<a href="/" aria-label="ZOJ 홈">ZOJ</a>'
         f'<h1>{escape(metadata["heading"])}</h1>{paragraphs}'
         f'<nav aria-label="관련 페이지"><ul>{links}</ul></nav></main>'
     )

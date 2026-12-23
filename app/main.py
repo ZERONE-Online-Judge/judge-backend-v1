@@ -55,7 +55,7 @@ async def lifespan(app):
         limiter.total_tokens = previous
 
 
-app = FastAPI(title="Zerone Online Judge API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="ZOJ API", version="0.1.0", lifespan=lifespan)
 
 AUDITED_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
 AUDIT_BODY_MAX_BYTES = 256 * 1024

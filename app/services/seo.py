@@ -21,7 +21,7 @@ NOINDEX_ROBOTS = "noindex, nofollow"
 CORE_PAGES = {
     "/": {
         "title": "",
-        "heading": "ZOJ · Zerone Online Judge",
+        "heading": "ZOJ",
         "description": "ZOJ는 프로그래밍 대회의 문제, 참가자, 코드 제출, 자동 채점과 스코어보드를 관리하는 플랫폼입니다.",
         "paragraphs": [
             "ZOJ는 문제 등록, 참가자 관리, 코드 제출과 자동 채점, 스코어보드와 결과 공개를 지원합니다.",
@@ -95,7 +95,7 @@ CORE_PAGES = {
     "/support/privacy": {
         "title": "개인정보처리방침",
         "heading": "ZOJ 개인정보처리방침",
-        "description": "Zerone Online Judge의 개인정보 처리 기준을 안내합니다. 수집 항목, 이용 목적, 보관과 파기 기준 및 개인정보 관련 문의 방법을 확인하세요.",
+        "description": "ZOJ의 개인정보 처리 기준을 안내합니다. 수집 항목, 이용 목적, 보관과 파기 기준 및 개인정보 관련 문의 방법을 확인하세요.",
         "paragraphs": [
             "대회 참가자 등록과 인증을 위한 이름·이메일·팀명·참가 유형, 서비스 운영과 보안을 위한 로그인·제출·채점·접속 기록의 처리 기준을 안내합니다.",
             "개인정보 이용 목적과 보관·파기 기준을 확인할 수 있으며, 관련 문의는 서비스 문의 화면에서 접수할 수 있습니다.",
@@ -332,10 +332,10 @@ def build_page_metadata(requested_path: str) -> dict:
             origin = public_origin()
             metadata["structured_data"].extend([
                 {"@context": "https://schema.org", "@type": "WebSite", "@id": origin + "/#website",
-                 "url": origin + "/", "name": "ZOJ", "alternateName": "Zerone Online Judge",
+                 "url": origin + "/", "name": "ZOJ",
                  "inLanguage": "ko-KR", "publisher": {"@id": origin + "/#organization"}},
                 {"@context": "https://schema.org", "@type": "Organization", "@id": origin + "/#organization",
-                 "name": "ZOJ", "alternateName": "Zerone Online Judge", "url": origin + "/"},
+                 "name": "ZOJ", "url": origin + "/"},
             ])
         elif path == "/contests":
             metadata["links"] = [

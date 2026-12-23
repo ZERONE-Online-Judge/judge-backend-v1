@@ -79,7 +79,7 @@ def home(request: Request):
         request,
         {
             "hero": {
-                "title": "Zerone Online Judge",
+                "title": "ZOJ",
                 "subtitle": "대회 운영, 제출, 채점 큐, 스코어보드를 한 흐름으로 관리합니다.",
             },
             "active_contest_count": len(contests),
