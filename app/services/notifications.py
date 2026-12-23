@@ -11,7 +11,7 @@ from app.orm_models import (NotificationRow as Notice, ContestRow, ParticipantTe
 from app.services.errors import not_found
 from app.settings import settings
 
-LABELS = {'accepted': '맞았습니다', 'wrong_answer': '틀렸습니다', 'compile_error': '컴파일 에러',
+LABELS = {'accepted': '정답', 'wrong_answer': '오답', 'compile_error': '컴파일 에러',
     'runtime_error': '런타임 에러', 'time_limit_exceeded': '시간 초과',
     'memory_limit_exceeded': '메모리 초과', 'output_limit_exceeded': '출력 초과', 'system_error': '시스템 에러'}
 
@@ -91,6 +91,15 @@ def _submission_href(submission):
     return f'/contests/{quote(submission.contest_id, safe="")}/problems/{quote(submission.problem_id, safe="")}?submissionId={quote(submission.submission_id, safe="")}'
 
 
+def _result_body(status, score=None):
+    label = LABELS.get(status, status)
+    if score is None:
+        return label
+    if 0 < score < 100:
+        label = '부분 정답' if status == 'wrong_answer' else f'부분 정답 · {label}'
+    return f'{label} · {score} / 100점'
+
+
 def create_result(db, submission, job):
     if submission.submission_kind != 'participant':
         return
@@ -98,8 +107,7 @@ def create_result(db, submission, job):
     code = problem.problem_code if problem else '문제'
     _emit(db, _authors(submission), f'submission:{job.judge_job_id}', 'submission', submission.contest_id,
         f'{code}에 대한 제출 결과가 나왔습니다',
-        (f'{submission.score}/100점 · {LABELS.get(submission.status, submission.status)}'
-            if submission.scoring_mode == 'ioi' and submission.score is not None else LABELS.get(submission.status, submission.status)),
+        _result_body(submission.status, submission.score if submission.scoring_mode == 'ioi' else None),
         _submission_href(submission), submission_id=submission.submission_id, problem_id=submission.problem_id,
         problem_code=code, new_status=submission.status, created_at=submission.status_updated_at)
 
@@ -137,6 +145,15 @@ def _fields(row):
         title = f'{row.problem_code} 판정이 변경됐습니다'
         body = f'{LABELS.get(row.old_status, row.old_status)} → {LABELS.get(row.new_status, row.new_status)}'
         href = _submission_href(row)
+    # Older generated result messages retain the wording used at delivery.
+    if row.notification_type == 'submission' and row.new_status:
+        points, separator, _ = (body or '').partition('/100점 · ')
+        if separator and points.isdecimal():
+            body = _result_body(row.new_status, int(points))
+        elif body in ('맞았습니다', '틀렸습니다'):
+            body = _result_body(row.new_status)
+    if row.notification_type == 'rejudging' and body and ' → ' in body:
+        body = body.replace('맞았습니다', '정답').replace('틀렸습니다', '오답')
     data = {key: getattr(row, key) for key in ('notification_id', 'notification_type', 'contest_id',
         'contest_title', 'created_at', 'read_at', 'dismissed_at', 'reason', 'problem_id', 'problem_code',
         'submission_id', 'old_status', 'new_status')}

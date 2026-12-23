@@ -67,12 +67,14 @@ def test_judge_final_result_is_saved_once_for_its_author_and_candidate_is_separa
     assert result
     token = login(database)
     assert feed(token)['items'][0]['notification_type'] == 'submission'
+    assert feed(token)['items'][0]['body'] == '오답'
     assert feed(login(database, 'teammate'))['items'] == []
     with pytest.raises(ValueError, match='lease mismatch'):
         store.report_judge_result('job', SECRET, 'ordinary-lease', SubmissionStatus.ACCEPTED, None, None, None)
     apply(participant)
     items = feed(token)['items']
     assert {item['notification_type'] for item in items} == {'rejudging', 'submission'}
+    assert {item['body'] for item in items} == {'오답', '오답 → 정답'}
     assert len(items) == 2  # The candidate report itself does not produce an ordinary result event.
 
 
@@ -160,3 +162,15 @@ def test_delete_removes_an_unread_item_without_marking_it_read(database, partici
         row = db.get(Notice, nid)
         assert row.deleted_at and row.read_at is None
     assert feed(token)['total_count'] == 0
+
+
+def test_ioi_result_labels_preserve_failure_details_and_old_receipts():
+    assert inbox._result_body('accepted', 100) == '정답 · 100 / 100점'
+    assert inbox._result_body('wrong_answer', 75) == '부분 정답 · 75 / 100점'
+    assert inbox._result_body('wrong_answer', 0) == '오답 · 0 / 100점'
+    assert inbox._result_body('time_limit_exceeded', 40) == '부분 정답 · 시간 초과 · 40 / 100점'
+    assert inbox._result_body('compile_error', 0) == '컴파일 에러 · 0 / 100점'
+    row = Notice(notification_type='submission', new_status='wrong_answer', body='75/100점 · 틀렸습니다')
+    assert inbox._fields(row)['body'] == '부분 정답 · 75 / 100점'
+    row.notification_type = 'notice'
+    assert inbox._fields(row)['body'] == row.body

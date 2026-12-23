@@ -234,7 +234,7 @@ def test_postgres_inbox_upgrade_preserves_existing_read_and_hidden_history(postg
         assert notice.event_key == f'rejudging:{item_id}' and notice.notification_type == 'rejudging'
         from app.services.notifications import _fields
         fields = _fields(notice)
-        assert fields['body'] == '틀렸습니다 → 맞았습니다' and fields['href'].endswith('submissionId=0')
+        assert fields['body'] == '오답 → 정답' and fields['href'].endswith('submissionId=0')
 
 
 def test_postgres_general_inbox_read_all_and_independent_dismissal(postgres):
