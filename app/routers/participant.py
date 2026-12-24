@@ -1,4 +1,5 @@
 from app import sample_runs
+from app.runtime_errors import runtime_reason
 from app.language_limits import agent_problem
 from app.judge_languages import LANGUAGES, require_allowed
 from app.source_limits import SourceCode
@@ -267,6 +268,8 @@ def _participant_submission_payload(
     if not show_progress or submission.status != "judging":
         item["progress_phase"] = None
     # Participants should not receive internal judge diagnostics/logs.
+    if item["status"] == "runtime_error":
+        item["runtime_reason"] = runtime_reason(item.get("judge_message"))
     item["compile_message"] = None
     item["judge_message"] = None
     if not include_source:
