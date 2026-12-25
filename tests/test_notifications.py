@@ -174,3 +174,35 @@ def test_ioi_result_labels_preserve_failure_details_and_old_receipts():
     assert inbox._fields(row)['body'] == '부분 정답 · 75 / 100점'
     row.notification_type = 'notice'
     assert inbox._fields(row)['body'] == row.body
+
+
+def test_shared_inbox_keeps_membership_and_contest_states(database, participant, monkeypatch):
+    import time
+    from pydantic import SecretStr
+    from app.settings import settings
+    from app.inbox_protocol import InboxRequest
+    key = SecretStr("x"*40)
+
+    def submit(**kw):
+        query = InboxRequest(account_id="user", email="author@example.com", issued_at=int(time.time()), **kw)
+        proof = query.signature("contest", key)
+        return client.post("/api/internal/inbox", json=query.model_dump(), headers={"X-ZOJ-Inbox": proof})
+
+    store.create_contest_notice("contest", "Announcement", "Content", visibility="participants")
+    token = login(database)
+    item = feed(token)["items"][0]
+    original_secret = settings.sso_client_secret
+    monkeypatch.setattr(settings, "sso_client_secret", key)
+    assert client.post("/api/internal/inbox", json={"account_id":"a","email":"a","issued_at":1}).status_code == 401
+    page = submit().json()
+    assert page["unread_count"] == 1
+    assert page["items"][0]["id"] == item["notification_id"]
+    assert submit(action="read", notification_id=item["notification_id"]).status_code == 200
+    with monkeypatch.context() as legacy:
+        legacy.setattr(settings, "sso_client_secret", original_secret)
+        assert feed(token)["unread_count"] == 0
+    with database() as db:
+        db.get(TeamMemberRow, "author").email = "replacement@example.com"
+        db.commit()
+    assert submit().json()["items"] == []
+    assert submit(action="delete",notification_id=item["notification_id"]).status_code == 404

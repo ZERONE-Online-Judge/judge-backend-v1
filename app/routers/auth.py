@@ -3,6 +3,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field, ConfigDict, field_validator
 from starlette.concurrency import run_in_threadpool
 
+from app.inbox_protocol import InboxRequest
 from app.settings import settings
 from app.services.access_logging import general_role, write_access_log
 from app.services import contest_sso, sso_client
@@ -19,6 +20,16 @@ from app.routers.passkeys import router as passkey_router
 
 router = APIRouter(tags=["auth"])
 router.include_router(passkey_router)
+
+
+@router.post("/internal/inbox", include_in_schema=False)
+def shared_inbox(query: InboxRequest, request: Request):
+    from app.services.notifications import shared_inbox as handle
+    if not query.authenticated("contest", settings.sso_client_secret, request.headers) or not query.email:
+        raise AppError(401, "unauthorized", "서비스 인증이 필요합니다.")
+    if query.action == "stats":
+        raise AppError(400, "unsupported", "지원하지 않는 요청입니다.")
+    return handle(store, query)
 
 
 @router.get("/notifications")

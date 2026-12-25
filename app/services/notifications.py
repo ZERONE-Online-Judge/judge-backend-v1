@@ -1,5 +1,6 @@
 """Transactional participant inbox, independent of active browser sessions."""
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 from fastapi.encoders import jsonable_encoder
@@ -130,9 +131,17 @@ def create_rejudging(db, batch, item, submission, context):
         old_status=old, new_status=new, reason=batch.reason, created_at=submission.status_updated_at)
 
 
+@dataclass(frozen=True)
+class _InboxRecipient:
+    membership_email: str
+
+
 def _scope(db, token, contest_id=None):
     from app.services.rejudging_notifications import _owned_member_ids
-    owned = _owned_member_ids(db, token, contest_id)
+    if isinstance(token, _InboxRecipient):
+        owned = select(Member.team_member_id).where(func.lower(Member.email) == token.membership_email)
+    else:
+        owned = _owned_member_ids(db, token, contest_id)
     # Snapshot the recipient identity so assigning a member to a different email
     # cannot transfer the previous account's private notification history.
     identity = select(func.lower(Member.email)).where(Member.team_member_id == Notice.team_member_id).scalar_subquery()
@@ -230,3 +239,26 @@ def cleanup_expired_notifications(store):
             )).rowcount
         db.commit()
         return count
+
+def shared_inbox(store, query):
+    """Use existing recipient checks, state and current contest expiry for SSO."""
+    recipient = _InboxRecipient(query.email.lower())
+    if query.action == "read-all":
+        return read_all(store, recipient)
+    if query.action != "list":
+        update_notification(store, recipient, query.notification_id, query.action)
+        return {"updated_count": 1}
+    page = list_notifications(store, recipient, offset=query.offset, limit=query.limit)
+    items = []
+    for row in page["items"]:
+        created = datetime.fromisoformat(row["created_at"])
+        if not created.tzinfo:
+            created = created.replace(tzinfo=timezone.utc)
+        items.append({
+            "id": row["notification_id"], "type": row["notification_type"],
+            "title": f'{row["contest_title"]} · {row["title"]}', "href": row["href"],
+            "body": row["body"] or "", "reason": row["reason"] or "",
+            "created_at": int(created.timestamp() * 1000),
+            "read": row["read_at"] is not None, "dismissed": row["dismissed_at"] is not None,
+        })
+    return {"items": items, "total_count": page["total_count"], "unread_count": page["unread_count"]}
