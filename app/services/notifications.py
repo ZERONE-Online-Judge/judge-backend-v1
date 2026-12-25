@@ -97,8 +97,8 @@ def _result_body(status, score=None):
     if score is None:
         return label
     if 0 < score < 100:
-        label = '부분 정답' if status == 'wrong_answer' else f'부분 정답 · {label}'
-    return f'{label} · {score} / 100점'
+        label = '부분 정답' if status == 'wrong_answer' else f'부분 정답 ({label})'
+    return f'{label} {score} / 100점'
 
 
 def create_result(db, submission, job):
@@ -123,7 +123,7 @@ def create_rejudging(db, batch, item, submission, context):
     body = f'{LABELS.get(old, old)} → {LABELS.get(new, new)}'
     if submission.scoring_mode == 'ioi':
         title = f'{code} 채점 결과가 변경됐습니다'
-        body = f'{item.original_result.get("score", 0)}/100점 → {submission.score}/100점 · 서브태스크 결과를 확인하세요.'
+        body = f'{item.original_result.get("score", 0)}/100점 → {submission.score}/100점\n서브태스크 결과를 확인하세요.'
     _emit(db, _authors(submission), f'rejudging:{item.rejudging_item_id}', 'rejudging', batch.contest_id,
         title, body,
         _submission_href(submission), rejudging_item_id=item.rejudging_item_id,
@@ -163,6 +163,8 @@ def _fields(row):
             body = _result_body(row.new_status)
     if row.notification_type == 'rejudging' and body and ' → ' in body:
         body = body.replace('맞았습니다', '정답').replace('틀렸습니다', '오답')
+    if row.notification_type in ('submission', 'rejudging') and body:
+        body = body.replace(' · ', ' ')
     data = {key: getattr(row, key) for key in ('notification_id', 'notification_type', 'contest_id',
         'contest_title', 'created_at', 'read_at', 'dismissed_at', 'reason', 'problem_id', 'problem_code',
         'submission_id', 'old_status', 'new_status')}
@@ -256,7 +258,7 @@ def shared_inbox(store, query):
             created = created.replace(tzinfo=timezone.utc)
         items.append({
             "id": row["notification_id"], "type": row["notification_type"],
-            "title": f'{row["contest_title"]} · {row["title"]}', "href": row["href"],
+            "context": row["contest_title"] or "", "title": row["title"], "href": row["href"],
             "body": row["body"] or "", "reason": row["reason"] or "",
             "created_at": int(created.timestamp() * 1000),
             "read": row["read_at"] is not None, "dismissed": row["dismissed_at"] is not None,

@@ -165,13 +165,13 @@ def test_delete_removes_an_unread_item_without_marking_it_read(database, partici
 
 
 def test_ioi_result_labels_preserve_failure_details_and_old_receipts():
-    assert inbox._result_body('accepted', 100) == '정답 · 100 / 100점'
-    assert inbox._result_body('wrong_answer', 75) == '부분 정답 · 75 / 100점'
-    assert inbox._result_body('wrong_answer', 0) == '오답 · 0 / 100점'
-    assert inbox._result_body('time_limit_exceeded', 40) == '부분 정답 · 시간 초과 · 40 / 100점'
-    assert inbox._result_body('compile_error', 0) == '컴파일 에러 · 0 / 100점'
+    assert inbox._result_body('accepted', 100) == '정답 100 / 100점'
+    assert inbox._result_body('wrong_answer', 75) == '부분 정답 75 / 100점'
+    assert inbox._result_body('wrong_answer', 0) == '오답 0 / 100점'
+    assert inbox._result_body('time_limit_exceeded', 40) == '부분 정답 (시간 초과) 40 / 100점'
+    assert inbox._result_body('compile_error', 0) == '컴파일 에러 0 / 100점'
     row = Notice(notification_type='submission', new_status='wrong_answer', body='75/100점 · 틀렸습니다')
-    assert inbox._fields(row)['body'] == '부분 정답 · 75 / 100점'
+    assert inbox._fields(row)['body'] == '부분 정답 75 / 100점'
     row.notification_type = 'notice'
     assert inbox._fields(row)['body'] == row.body
 
@@ -197,6 +197,8 @@ def test_shared_inbox_keeps_membership_and_contest_states(database, participant,
     page = submit().json()
     assert page["unread_count"] == 1
     assert page["items"][0]["id"] == item["notification_id"]
+    assert page["items"][0]["context"] == item["contest_title"]
+    assert page["items"][0]["title"] == item["title"]
     assert submit(action="read", notification_id=item["notification_id"]).status_code == 200
     with monkeypatch.context() as legacy:
         legacy.setattr(settings, "sso_client_secret", original_secret)
