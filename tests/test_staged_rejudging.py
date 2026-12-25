@@ -353,3 +353,113 @@ def test_active_rejudging_prevents_problem_deletion(database, finished):
         assert db.scalar(select(RejudgingItemRow)) is None
         assert db.scalar(select(RejudgingRow)) is None
         assert db.get(SubmissionRow, 'submission') is None
+
+
+def test_private_judge_inspection_and_rejudge(database, finished, monkeypatch):
+    import hashlib
+    from io import BytesIO
+    from contextlib import closing
+    from pydantic import SecretStr
+    from app.services.storage import object_storage
+    from app.settings import settings
+    from app.orm_models import JudgeJobActorReceiptRow
+
+    path = "/api/internal/core-admin/judge-"
+    token = "k" * 40
+    headers = {"Authorization": "Bearer " + token}
+    monkeypatch.setattr(settings, "core_admin_token", SecretStr(token))
+    files = {"input": b"1 2\n", "output": b"3\n"}
+    monkeypatch.setattr(object_storage, "size_bytes", lambda key: len(files.get(key, b"")))
+    monkeypatch.setattr(object_storage, "open_reader", lambda key, **kw: closing(BytesIO(files[key])))
+    body = {"reference":"receipt", "case_index":1, "testcase_id":"case", "submission_id":"submission"}
+    with database.begin() as db:
+        db.get(JudgeJobRow, "job").actor_receipt_id = "receipt"
+        db.add(JudgeJobActorReceiptRow(receipt_id="receipt", judge_job_id="job", account_id="person"))
+        row = db.get(CaseRow, "case")
+        for key, value in files.items():
+            name = key + "_sha256"
+            body[name] = hashlib.sha256(value).hexdigest()
+            setattr(row, name, body[name])
+    assert client.post(path + "inspection", json=body).status_code == 401
+    def inspect(**changes):
+        return client.post(path + "inspection", headers=headers, json={**body, **changes})
+    assert inspect(submission_id="other").status_code == 404
+    assert inspect(source_sha="0"*64).status_code == 409
+    assert "input" not in inspect(input_sha256="0"*64).json()["data"]
+    data = inspect().json()["data"]
+    assert data["source_code"] == "print(42)" and data["expected"]["text"] == "3\n"
+    assert data["input"]["text"] == "1 2\n" and not data["reason_disabled"]
+    payload = {**body, "actor_id":"operator", "email":"op@example.com", "display_name":"Admin", "reason":"case check"}
+    response = client.post(path + "rejudge", headers=headers, json=payload)
+    assert response.status_code == 202, response.text
+    assert client.post(path + "rejudge", headers=headers, json=payload).status_code == 409
+    assert store.get_submission("submission").status == "wrong_answer"
+    assert rejudging.detail(store,"contest",response.json()["data"]["id"])["total"] == 1
+
+
+def test_staff_timeline_is_scoped_and_only_contains_progress(database, finished, monkeypatch):
+    import httpx
+    from pydantic import SecretStr
+    from app.settings import settings
+
+    staff = ACTOR.model_copy(deep=True)
+    staff.contest_scopes = {"contest": ["contest.submission.view"], "other": ["contest.submission.view"]}
+    monkeypatch.setattr(store, "get_staff_by_access_token", lambda token: staff if token == "staff" else None)
+    monkeypatch.setattr(settings, "core_judge_api_url", "https://core.test/api")
+    monkeypatch.setattr(settings, "core_judge_token", SecretStr("x" * 32))
+    monkeypatch.setattr(settings, "core_judge_worker_secret", SecretStr("y" * 32))
+    calls = []
+
+    async def read(request):
+        calls.append(request.url.path)
+        assert request.headers["authorization"] == "Bearer " + "x"*32
+        if len(calls) == 2:
+            raise httpx.ConnectTimeout("history unavailable")
+        return httpx.Response(200, json={"data": {
+            "preparing_at": 100, "judging_at": 101, "finished_at": 104, "current": 1, "total": 7,
+            "points": [{"at": 102, "current": 1, "input": "hidden", "attempt": 1}],
+            "source_code": "hidden", "node_name": "hidden", "judge_message": "hidden",
+        }})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(read), **kw))
+    path = "/api/operator/contests/contest/submissions/submission/progress-history"
+    auth = {"Authorization": "Bearer staff"}
+    assert client.get(path).status_code == 401
+    assert client.get(path.replace("/contest/", "/other/"), headers=auth).status_code == 404
+    assert client.get(path.replace("/contest/", "/unknown/"), headers=auth).status_code == 403
+    assert not calls
+    response = client.get(path, headers=auth)
+    assert response.status_code == 200, response.text
+    assert "no-store" in response.headers["cache-control"]
+    data = response.json()["data"]
+    assert set(data) == {"requested_at", "rejudged", "status", "preparing_at", "judging_at",
+                         "finished_at", "current", "total", "points"}
+    assert data["status"] == "wrong_answer" and data["finished_at"] == 104
+    assert data["points"] == [{"at": 102, "current": 1}]
+    assert "hidden" not in response.text
+    assert calls == ["/api/judge/v1/contest/progress-history/job"]
+    fallback = client.get(path, headers=auth).json()["data"]
+    assert fallback["points"] == [] and fallback["finished_at"] >= fallback["requested_at"]
+
+
+def test_progress_timeline_stays_on_official_attempt(database, finished):
+    from app.services.submission_timeline import snapshot
+
+    def current():
+        return snapshot(store, "contest", "submission")
+
+    batch = create()
+    job = claim(finished)[0]
+    report(job)
+    assert current()[1] == "job"
+    decide(batch, "cancel")
+    assert current()[1] == "job"
+    batch = create()
+    job = claim(finished)[0]
+    report(job)
+    decide(batch, "apply")
+    data, reference = current()
+    assert data["rejudged"] and data["status"] == "accepted"
+    assert data["requested_at"] <= data["finished_at"]
+    assert reference == job["judge_job_id"]

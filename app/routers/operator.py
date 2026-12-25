@@ -1372,6 +1372,20 @@ async def operator_submission_detail(contest_id: str, submission_id: str, reques
     return ok(request, payload)
 
 
+@router.get("/operator/contests/{contest_id}/submissions/{submission_id}/progress-history")
+async def submission_progress_history(contest_id: str, submission_id: str, request: Request, response: Response):
+    from app.services import submission_timeline
+
+    @request_database(session_factory=status_session)
+    def snapshot():
+        require_contest_staff(request, contest_id, "contest.submission.view")
+        return submission_timeline.snapshot(store, contest_id, submission_id)
+
+    local, reference = await read_status_snapshot(snapshot)
+    response.headers["Cache-Control"] = "private, no-store"
+    return ok(request, await submission_timeline.timeline(local, reference))
+
+
 @router.get("/operator/contests/{contest_id}/submissions/{submission_id}/rejudgings")
 async def submission_rejudgings(contest_id: str, submission_id: str, request: Request,
     offset: int = Query(default=0, ge=0), limit: int = Query(default=10, ge=1, le=50)):

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 from sqlalchemy import func, select
 
 from app.database import SessionLocal
+from app.routers import judge_inspection
 from app.models import now_utc
 from app.orm_models import (
     ContestRow, JudgeJobRow, JudgeNodeRow, ParticipantTeamRow, ProblemRow,
@@ -37,6 +38,9 @@ router = APIRouter(
     prefix="/internal/core-admin", include_in_schema=False,
     dependencies=[Depends(require_core_admin)],
 )
+
+
+router.include_router(judge_inspection.router)
 
 
 class UserContextRequest(BaseModel):
