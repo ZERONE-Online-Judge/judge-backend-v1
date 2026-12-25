@@ -12,7 +12,7 @@ from app.services.errors import AppError
 from app.services.problem_archive import CHUNK, import_archive
 from app.services.problem_order import problem_code_sort_key
 from app.services.responses import ok
-from app.routers.problem_archives import _receive
+from app.routers.problem_archives import _receive, archive_response
 from app.services import package_updates
 
 router = APIRouter(prefix="/editor", tags=["editor integration"])
@@ -107,3 +107,16 @@ async def apply_update(contest_id: str, problem_id: str, request: Request,
     result = await _receive(request, handle)
     return ok(request, {"problem": result, "backup_url": f"/api/operator/contests/{contest_id}/problems/{problem_id}/package-backups/{operation}",
                         "official_results_unchanged": True})
+
+
+@router.get("/contests/{contest_id}/problems/{problem_id}/archive")
+def export_to_editor(contest_id: str, problem_id: str, request: Request):
+    email, content_hash = identity(request)
+    if content_hash != hashlib.sha256(b"").hexdigest():
+        raise AppError(401, "editor_content_mismatch", "요청 내용이 인증 정보와 다릅니다.")
+    with SessionLocal() as db:
+        account = staff(db, email, contest_id)
+        if not has_contest_permission(account, contest_id, "contest.problem.resource.view"):
+            raise AppError(403, "scope_denied", "대회 채점 자료를 가져올 권한이 없습니다.")
+    # Export the current problem and test sets, including changes made in Contest.
+    return archive_response(contest_id, problem_id)

@@ -52,6 +52,10 @@ async def _receive(request: Request, handler):
 @router.get('/operator/contests/{contest_id}/problems/{problem_id}/archive')
 def download_problem_archive(contest_id: str, problem_id: str, request: Request):
     require_contest_staff(request, contest_id, 'contest.problem.resource.view')
+    return archive_response(contest_id, problem_id)
+
+
+def archive_response(contest_id: str, problem_id: str):
     _reserve()
     try:
         content, filename = export_archive(contest_id, problem_id)

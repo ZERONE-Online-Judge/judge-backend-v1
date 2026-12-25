@@ -114,3 +114,21 @@ def test_transfer_target_list_uses_signed_identity_and_current_contest_role(cont
     assert client.get(path,headers=headers('GET',path,email_for(c,True))).status_code==403
     other=f'/api/editor/contests/{uuid4()}/problems'
     assert client.get(other,headers=headers('GET',other,email)).status_code in {403,404}
+
+
+def test_editor_pulls_current_archive_only_for_authorized_operator(context):
+    import io
+    import zipfile
+    path = f'/api/editor/contests/{context["cid"]}/problems/{context["pid"]}/archive'
+    assert client.get(path).status_code in (401, 403)
+    assert client.get(path, headers=headers("GET", path, email_for(context, True))).status_code == 403
+    auth = headers("GET", path, email_for(context))
+    result = client.get(path, headers=auth)
+    assert result.status_code == 200, result.content[:100]
+    assert result.headers["cache-control"] == "no-store"
+    with zipfile.ZipFile(io.BytesIO(result.content)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert next(ts["version"] for ts in manifest["testcase_sets"] if ts["is_active"]) == 2
+    assert client.get(path, headers=auth).status_code == 401
+    other = path.replace(context["pid"], str(uuid4()))
+    assert client.get(other, headers=headers("GET", other, email_for(context))).status_code == 404
