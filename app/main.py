@@ -375,7 +375,7 @@ def _audit_path_entities(path: str) -> dict[str, str]:
         (r"^/api/admin/contests/([^/]+)/operators$", ["contest_id"]),
         (r"^/api/admin/contests/([^/]+)/divisions$", ["contest_id"]),
         (r"^/api/admin/service-notices/([^/]+)$", ["service_notice_id"]),
-        (r"^/api/admin/contact-inquiries/([^/]+)/answer$", ["contact_inquiry_id"]),
+        (r"^/api/admin/contact-inquiries/([^/]+)/(?:answer|complete)$", ["contact_inquiry_id"]),
     ]
     for pattern, keys in patterns:
         match = re.match(pattern, path)

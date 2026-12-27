@@ -1,4 +1,7 @@
 import asyncio
+from contextlib import asynccontextmanager
+from starlette.datastructures import UploadFile
+from starlette.concurrency import run_in_threadpool
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -161,6 +164,7 @@ class ServiceNoticeCreateRequest(BaseModel):
     title: str
     summary: str
     body: str
+    body_format: Literal["text", "markdown", "html"] = "text"
     emergency: bool = False
 
 
@@ -168,6 +172,8 @@ class ServiceNoticeUpdateRequest(BaseModel):
     title: str | None = None
     summary: str | None = None
     body: str | None = None
+    body_format: Literal["text", "markdown", "html"] | None = None
+    remove_ids: list[str] = Field(default_factory=list, max_length=10)
     emergency: bool | None = None
 
 
@@ -448,20 +454,45 @@ def admin_service_notice_lookup(request: Request, q: str = Query(default="", max
         return page(request, [dict(row) for row in rows], limit=limit)
 
 
+@asynccontextmanager
+async def notice_data(request, model):
+    form = None
+    try:
+        if request.headers.get("content-type", "").startswith("multipart/form-data"):
+            form = await request.form(max_files=10, max_fields=1)
+            files = form.getlist("files")
+            if not all(isinstance(item, UploadFile) for item in files):
+                raise AppError(422, "notice_file", "첨부 파일을 확인해 주세요.")
+            body = form.get("notice")
+        else:
+            files, body = [], await request.body()
+        try:
+            payload = model.model_validate_json(body)
+        except (ValueError, TypeError):
+            raise AppError(422, "validation_error", "공지 형식과 내용을 확인해 주세요.") from None
+        yield payload, files
+    finally:
+        if form is not None:
+            await form.close()
+
+
 @router.post("/admin/service-notices")
-async def create_service_notice(payload: ServiceNoticeCreateRequest, request: Request):
+async def create_service_notice(request: Request):
     require_service_master(request, "notices.create")
-    notice = store.create_service_notice(payload.title, payload.summary, payload.body, payload.emergency)
+    async with notice_data(request, ServiceNoticeCreateRequest) as (payload, files):
+        notice = await run_in_threadpool(store.create_service_notice, files=files, **payload.model_dump())
     return ok(request, notice.model_dump(mode="json"))
 
 
 @router.patch("/admin/service-notices/{notice_id}")
-async def update_service_notice(notice_id: str, payload: ServiceNoticeUpdateRequest, request: Request):
+async def update_service_notice(notice_id: str, request: Request):
     actor = require_service_master(request, "notices.update")
-    notice = store.update_service_notice(notice_id, **payload.model_dump(exclude_unset=True))
+    async with notice_data(request, ServiceNoticeUpdateRequest) as (payload, files):
+        notice = await run_in_threadpool(store.update_service_notice, notice_id, files=files,
+                                         **payload.model_dump(exclude_unset=True))
     if not notice:
         raise AppError(404, "not_found", "Service notice was not found.")
-    exclude = set() if has_service_permission(actor, "notices.view") else {"summary", "body"}
+    exclude = set() if has_service_permission(actor, "notices.view") else {"summary", "body", "body_format", "attachments"}
     return ok(request, notice.model_dump(mode="json", exclude=exclude))
 
 
@@ -542,6 +573,15 @@ def admin_access_logs(
 def admin_access_log_stats(request: Request, contest_id: str | None = None):
     require_service_master(request, "access_log.view")
     return ok(request, store.access_log_stats(contest_id=contest_id or None))
+
+
+@router.post("/admin/contact-inquiries/{inquiry_id}/complete")
+def complete_contact_inquiry(inquiry_id: str, request: Request):
+    actor = require_service_master(request, "inquiries.update")
+    inquiry = store.complete_contact_inquiry(inquiry_id, str(actor.email))
+    if not inquiry:
+        raise not_found()
+    return ok(request, inquiry.model_dump(mode="json", include={"contact_inquiry_id", "status", "answered_at"}))
 
 
 @router.post("/admin/contact-inquiries/{inquiry_id}/answer")

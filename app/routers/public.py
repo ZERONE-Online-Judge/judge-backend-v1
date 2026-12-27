@@ -156,6 +156,20 @@ def service_notices(request: Request):
     return page(request, notices)
 
 
+@router.get("/public/service-notices/{notice_id}/files/{file_id}")
+def notice_file(notice_id: str, file_id: str, request: Request, download: bool = False):
+    from app.orm_models import ServiceNoticeRow
+    from app.services import notice_files
+    from app.services.request_sessions import current_session
+
+    with current_session() as db:
+        row = db.get(ServiceNoticeRow, notice_id)
+        item = next((it for it in row.attachments if it["id"] == file_id), None) if row else None
+    if not item:
+        raise not_found()
+    return notice_files.serve(item, request.headers.get("range"), download)
+
+
 @router.get("/public/service-notices/{notice_id}")
 @request_database
 def service_notice_detail(notice_id: str, request: Request):

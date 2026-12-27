@@ -3994,3 +3994,51 @@ def test_submission_status_wait_does_not_auto_accept_without_judge_result():
     )
     assert detail.status_code == 200
     assert detail.json()["data"]["status"] == SubmissionStatus.WAITING.value
+
+
+def test_service_notice_formats_attachments_and_manual_completion():
+    headers = auth_headers(staff_tokens("test3@zoj.com")["access_token"])
+    path = "/api/admin/service-notices"
+    data = {"title": "새 소식", "body": "**안내**", "body_format": "markdown", "summary": ""}
+    content = b"\x00\x00\x00\x20ftypisom1234567890"
+    created = client.post(path, headers=headers, data={"notice": json.dumps(data)}, files=[
+        ("files", ("영상.mp4", content, "video/mp4")),
+        ("files", ("report.html", b"<html>", "image/png")),
+    ])
+    assert created.status_code == 200, created.text
+    row = created.json()["data"]
+    assert row["body_format"] == "markdown"
+    target = path + "/" + row["service_notice_id"]
+    public_path = path.replace("/admin/", "/public/")
+    public = next(x for x in client.get(public_path).json()["data"] if x["service_notice_id"] == row["service_notice_id"])
+    assert public["body_format"] == "markdown" and public["attachments"] == row["attachments"]
+    video, document = row["attachments"]
+    urls = [target.replace("/admin/", "/public/") + "/files/" + item["id"] for item in (video, document)]
+    part = client.get(urls[0], headers={"range": "bytes=5-8"})
+    assert part.status_code == 206 and part.content == content[5:9]
+    assert part.headers["content-type"] == "video/mp4"
+    assert client.get(urls[0], headers={"range": "bytes=1000-"}).status_code == 416
+    assert client.get(urls[1]).headers["content-disposition"].startswith("attachment")
+    assert client.get(urls[0] + "?download=true").headers["content-disposition"].startswith("attachment")
+    assert client.get(urls[0], headers={"range": "bytes=-4"}).content == content[-4:]
+    assert client.patch(target, headers=headers, json={"remove_ids": ["no-such-file"]}).status_code == 409
+    assert client.patch(target, headers=headers, data={"notice": "{}"}, files=[
+        ("files", (f"upload-{i}.txt", b"attachment")) for i in range(9)
+    ]).status_code == 413
+    assert client.patch(target, headers=headers, json={"body_format": "invalid"}).status_code == 422
+    edited = client.patch(target, headers=headers, json={"body_format": "html", "body": "<em>수정</em>",
+                                                        "remove_ids": [document["id"]]}).json()["data"]
+    assert edited["body_format"] == "html" and edited["attachments"] == [video]
+    assert client.get(urls[1]).status_code == 404
+    assert client.delete(target, headers=headers).status_code == 200
+    assert client.get(urls[0]).status_code == 404
+
+    legacy = client.post(path, headers=headers, json={"body": "**literal**", "title": "기존 형식", "summary": ""})
+    assert legacy.json()["data"]["body_format"] == "text" and legacy.json()["data"]["attachments"] == []
+
+    inquiry = store.create_contact_inquiry("fixture", "tester", "tester@example.org", "message")
+    url = "/api/admin/contact-inquiries/" + inquiry.contact_inquiry_id
+    assert client.post(url + "/complete", headers=headers).json()["data"]["status"] == "answered"
+    listed = client.get("/api/admin/contact-inquiries", headers=headers).json()["data"]
+    completed = next(i for i in listed if i["contact_inquiry_id"] == inquiry.contact_inquiry_id)
+    assert completed["answered_by_email"] == "test3@zoj.com" and not completed["answer_body"]

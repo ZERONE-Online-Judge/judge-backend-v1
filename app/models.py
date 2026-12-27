@@ -334,6 +334,8 @@ class ServiceNotice(BaseModel):
     title: str
     summary: str
     body: str
+    body_format: Literal["text", "markdown", "html"] = "text"
+    attachments: list[dict] = Field(default_factory=list)
     emergency: bool = False
     published_at: datetime = Field(default_factory=now_utc)
 

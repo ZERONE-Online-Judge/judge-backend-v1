@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer, joinedload, lazyload, load_only, object_session, selectinload
 
 from app.database import SessionLocal, create_schema
+from app.services import notice_files
 from app.services.request_sessions import after_commit, borrowed_session, current_session
 from app.services.contest_visibility import contest_has_ended, contest_is_public, contest_hidden_by_status, normalize_private_resources, require_unchanged_ended_schedule
 from app.services.errors import AppError, TestcaseResultsInvalid, invalid_state, not_found, permission_denied
@@ -597,6 +598,8 @@ def _notice(row: ServiceNoticeRow) -> ServiceNotice:
         title=row.title,
         summary=row.summary,
         body=row.body,
+        body_format=row.body_format,
+        attachments=row.attachments or [],
         emergency=row.emergency,
         published_at=_aware(row.published_at),
     )
@@ -3618,34 +3621,42 @@ class DbStore:
                 emails.append(normalized)
             return emails
 
-    def create_service_notice(self, title: str, summary: str, body: str, emergency: bool = False) -> ServiceNotice:
-        with self._session() as db:
-            row = ServiceNoticeRow(title=title, summary=summary, body=body, emergency=emergency)
+    def create_service_notice(self, title: str, summary: str, body: str, emergency: bool = False,
+                              body_format: str = "text", files=()) -> ServiceNotice:
+        with notice_files.uploading(files) as additions, self._session() as db:
+            row = ServiceNoticeRow(title=title, summary=summary, body=body, emergency=emergency,
+                                   body_format=body_format, attachments=additions)
             db.add(row)
+            db.flush()
+            result = _notice(row)
             db.commit()
-            db.refresh(row)
-            return _notice(row)
+        return result
 
-    def update_service_notice(self, notice_id: str, **values) -> ServiceNotice | None:
-        allowed = {"title", "summary", "body", "emergency"}
+    def update_service_notice(self, notice_id: str, *, files=(), remove_ids=(), **values) -> ServiceNotice | None:
+        allowed = {"title", "summary", "body", "body_format", "emergency"}
         with self._session() as db:
-            row = db.get(ServiceNoticeRow, notice_id)
+            row = db.get(ServiceNoticeRow, notice_id, with_for_update=True)
             if not row:
                 return None
-            for key, value in values.items():
-                if key in allowed and value is not None:
-                    setattr(row, key, value)
-            db.commit()
-            db.refresh(row)
-            return _notice(row)
+            with notice_files.uploading(files) as additions:
+                row.attachments, removed = notice_files.combine(row.attachments or [], remove_ids, additions)
+                for key, value in values.items():
+                    if key in allowed and value is not None:
+                        setattr(row, key, value)
+                result = _notice(row)
+                db.commit()
+            after_commit(lambda: notice_files.discard(removed))
+            return result
 
     def delete_service_notice(self, notice_id: str) -> bool:
         with self._session() as db:
-            row = db.get(ServiceNoticeRow, notice_id)
+            row = db.get(ServiceNoticeRow, notice_id, with_for_update=True)
             if not row:
                 return False
+            removed = row.attachments or []
             db.delete(row)
             db.commit()
+            after_commit(lambda: notice_files.discard(removed))
             return True
 
     def create_contact_inquiry(self, title: str, sender_name: str, sender_email: str, body: str) -> ContactInquiry:
@@ -3660,6 +3671,19 @@ class DbStore:
             db.add(row)
             db.commit()
             db.refresh(row)
+            return _contact_inquiry(row)
+
+    def complete_contact_inquiry(self, inquiry_id: str, administrator: str) -> ContactInquiry | None:
+        with self._session() as db:
+            row = db.get(ContactInquiryRow, inquiry_id, with_for_update=True)
+            if not row:
+                return None
+            if row.status == "pending":
+                row.answered_by_email = administrator
+                row.updated_at = row.answered_at = now_utc()
+                row.status = "answered"
+                db.commit()
+                db.refresh(row)
             return _contact_inquiry(row)
 
     def answer_contact_inquiry(self, inquiry_id: str, answer_body: str, answered_by_email: str) -> ContactInquiry | None:

@@ -357,6 +357,8 @@ class ServiceNoticeRow(Base):
     title: Mapped[str] = mapped_column(String(255))
     summary: Mapped[str] = mapped_column(Text)
     body: Mapped[str] = mapped_column(Text)
+    body_format: Mapped[str] = mapped_column(String(16), default="text", server_default="text")
+    attachments: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")
     emergency: Mapped[bool] = mapped_column(Boolean, default=False)
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
