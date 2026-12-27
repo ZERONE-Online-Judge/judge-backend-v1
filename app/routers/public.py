@@ -88,6 +88,13 @@ def home(request: Request):
     )
 
 
+@router.get("/public/contest-counts")
+@request_database
+def contest_counts(request: Request, response: Response):
+    response.headers["Cache-Control"] = "public, max-age=60"
+    return ok(request, store.contest_counts())
+
+
 @router.get("/public/contests")
 @request_database
 def contests(request: Request, response: Response):

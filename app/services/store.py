@@ -2766,6 +2766,17 @@ class DbStore:
             db.commit()
             return True
 
+    def contest_counts(self) -> dict[str, int]:
+        """Only return published totals, using the effective post-contest visibility."""
+        self.refresh_contest_statuses()
+        with self._session() as db:
+            rows = db.execute(select(
+                ContestRow.status, ContestRow.visibility, ContestRow.visibility_after_end, ContestRow.end_at,
+            ).where(ContestRow.status.not_in([
+                ContestStatus.DRAFT.value, ContestStatus.SCHEDULE_TBD.value, ContestStatus.SCHEDULED.value,
+            ]))).all()
+            return {"total": len(rows), "private": sum(not contest_is_public(row) for row in rows)}
+
     def visible_public_contests(self, visible_private_ids: set[str] | None = None) -> list[Contest]:
         self.refresh_contest_statuses()
         with self._session() as db:

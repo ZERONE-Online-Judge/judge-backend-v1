@@ -201,3 +201,21 @@ def test_first_request_after_start_includes_registered_private_contest(context):
         db.commit()
     assert c['cid'] in directory(c['member'])
     assert client.get(f"/api/public/contests/{c['cid']}", headers=c['member']).status_code == 200
+
+
+def test_home_counts_include_private_without_revealing_details(context):
+    def counts():
+        data = client.get('/api/public/contest-counts').json()['data']
+        assert set(data) == {'total', 'private'}
+        return data
+    before = counts()
+    assert 0 < before['private'] <= before['total']
+    store.create_contest('Draft', 'Host', '', status=ContestStatus.DRAFT, visibility=ContestVisibility.PRIVATE)
+    assert counts() == before
+    store.update_contest_settings(context['cid'], visibility=ContestVisibility.PUBLIC)
+    assert counts() == {'total': before['total'], 'private': before['private'] - 1}
+    now = now_utc()
+    store.update_contest_settings(context['cid'], status=ContestStatus.ENDED,
+                                  start_at=now-timedelta(hours=4), end_at=now-timedelta(hours=1),
+                                  freeze_at=now-timedelta(hours=2))
+    assert counts() == before
