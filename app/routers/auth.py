@@ -27,6 +27,9 @@ def shared_inbox(query: InboxRequest, request: Request):
     from app.services.notifications import shared_inbox as handle
     if not query.authenticated("contest", settings.sso_client_secret, request.headers) or not query.email:
         raise AppError(401, "unauthorized", "서비스 인증이 필요합니다.")
+    if query.action == "stats" and query.notification_id in {"self", "public"}:
+        from app.services.profile_history import history
+        return history(store, query.email, public=query.notification_id == "public")
     if query.action == "stats":
         raise AppError(400, "unsupported", "지원하지 않는 요청입니다.")
     return handle(store, query)
