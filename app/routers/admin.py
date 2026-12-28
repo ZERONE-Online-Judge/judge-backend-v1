@@ -161,6 +161,7 @@ class ContestOperatorCreateRequest(BaseModel):
 
 
 class ServiceNoticeCreateRequest(BaseModel):
+    pinned: bool = False
     title: str
     summary: str
     body: str
@@ -169,6 +170,8 @@ class ServiceNoticeCreateRequest(BaseModel):
 
 
 class ServiceNoticeUpdateRequest(BaseModel):
+    pinned: bool | None = None
+    pin_move: Literal["up", "down"] | None = None
     title: str | None = None
     summary: str | None = None
     body: str | None = None
@@ -434,7 +437,6 @@ async def service_managers(request: Request):
 async def admin_service_notices(request: Request):
     require_service_master(request, "notices.view")
     notices = [notice.model_dump(mode="json") for notice in store.service_notices.values()]
-    notices.sort(key=lambda item: item.get("published_at", ""), reverse=True)
     return page(request, notices)
 
 
@@ -449,7 +451,7 @@ def admin_service_notice_lookup(request: Request, q: str = Query(default="", max
             | (ServiceNoticeRow.service_notice_id == term)
         )
     with store._session() as db:
-        rows = db.execute(query.order_by(ServiceNoticeRow.published_at.desc(),
+        rows = db.execute(query.order_by(ServiceNoticeRow.pin_order.asc().nulls_last(), ServiceNoticeRow.published_at.desc(),
             ServiceNoticeRow.service_notice_id).limit(limit)).mappings().all()
         return page(request, [dict(row) for row in rows], limit=limit)
 
@@ -478,9 +480,10 @@ async def notice_data(request, model):
 
 @router.post("/admin/service-notices")
 async def create_service_notice(request: Request):
-    require_service_master(request, "notices.create")
+    actor = require_service_master(request, "notices.create")
     async with notice_data(request, ServiceNoticeCreateRequest) as (payload, files):
-        notice = await run_in_threadpool(store.create_service_notice, files=files, **payload.model_dump())
+        notice = await run_in_threadpool(store.create_service_notice, files=files, author_handle=actor._sso_handle,
+                                         **payload.model_dump())
     return ok(request, notice.model_dump(mode="json"))
 
 

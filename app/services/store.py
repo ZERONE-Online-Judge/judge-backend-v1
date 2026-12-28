@@ -592,9 +592,39 @@ def _access_log(row: AccessLogRow) -> AccessLog:
     )
 
 
+def _lock_notice_order(db: Session):
+    # Serialize changes even when two admins pin the first notice at once.
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(select(func.pg_advisory_xact_lock(74327923)))
+
+
+def _arrange_notice(db: Session, row: ServiceNoticeRow, pinned: bool | None, move: str | None = None):
+    if pinned is not None and move:
+        raise AppError(422, "invalid_pin", "고정과 순서 변경은 따로 요청해 주세요.")
+    ordered = list(db.scalars(select(ServiceNoticeRow).where(ServiceNoticeRow.pin_order.is_not(None))
+                              .order_by(ServiceNoticeRow.pin_order, ServiceNoticeRow.service_notice_id)))
+    if move:
+        if row not in ordered:
+            raise AppError(409, "not_pinned", "고정된 공지만 이동할 수 있습니다.")
+        index = ordered.index(row)
+        target = index + (-1 if move == "up" else 1)
+        if not 0 <= target < len(ordered):
+            raise AppError(409, "pin_boundary", "더 이상 이동할 수 없습니다.")
+        ordered[index], ordered[target] = ordered[target], ordered[index]
+    elif pinned and row not in ordered:
+        ordered.append(row)
+    elif pinned is False and row in ordered:
+        ordered.remove(row)
+        row.pin_order = None
+    for position, notice in enumerate(ordered, 1):
+        notice.pin_order = position
+
+
 def _notice(row: ServiceNoticeRow) -> ServiceNotice:
     return ServiceNotice(
         service_notice_id=row.service_notice_id,
+        author_handle=row.author_handle,
+        pin_order=row.pin_order,
         title=row.title,
         summary=row.summary,
         body=row.body,
@@ -1662,7 +1692,9 @@ class DbStore:
     @property
     def service_notices(self) -> dict[str, ServiceNotice]:
         with self._session() as db:
-            rows = db.scalars(select(ServiceNoticeRow)).all()
+            rows = db.scalars(select(ServiceNoticeRow).order_by(
+                ServiceNoticeRow.pin_order.asc().nulls_last(), ServiceNoticeRow.published_at.desc(),
+                ServiceNoticeRow.service_notice_id)).all()
             return {row.service_notice_id: _notice(row) for row in rows}
 
     @property
@@ -2539,6 +2571,7 @@ class DbStore:
             staff.service_permissions = grants
             staff.is_service_master = service_master
             staff._sso_account_id = sso_client.verified_account_id(claims)
+            staff._sso_handle = identity.handle if identity else None
             return staff
 
     def refresh_general_session(self, refresh_token: str) -> dict | None:
@@ -3633,22 +3666,31 @@ class DbStore:
             return emails
 
     def create_service_notice(self, title: str, summary: str, body: str, emergency: bool = False,
-                              body_format: str = "text", files=()) -> ServiceNotice:
+                              body_format: str = "text", files=(), *, author_handle: str | None = None,
+                              pinned: bool = False) -> ServiceNotice:
         with notice_files.uploading(files) as additions, self._session() as db:
             row = ServiceNoticeRow(title=title, summary=summary, body=body, emergency=emergency,
-                                   body_format=body_format, attachments=additions)
+                                   body_format=body_format, attachments=additions, author_handle=author_handle)
+            if pinned:
+                _lock_notice_order(db)
+                _arrange_notice(db, row, True)
             db.add(row)
             db.flush()
             result = _notice(row)
             db.commit()
         return result
 
-    def update_service_notice(self, notice_id: str, *, files=(), remove_ids=(), **values) -> ServiceNotice | None:
+    def update_service_notice(self, notice_id: str, *, files=(), remove_ids=(), pinned: bool | None = None,
+                              pin_move: str | None = None, **values) -> ServiceNotice | None:
         allowed = {"title", "summary", "body", "body_format", "emergency"}
         with self._session() as db:
+            if pinned is not None or pin_move:
+                _lock_notice_order(db)
             row = db.get(ServiceNoticeRow, notice_id, with_for_update=True)
             if not row:
                 return None
+            if pinned is not None or pin_move:
+                _arrange_notice(db, row, pinned, pin_move)
             with notice_files.uploading(files) as additions:
                 row.attachments, removed = notice_files.combine(row.attachments or [], remove_ids, additions)
                 for key, value in values.items():
@@ -3661,9 +3703,12 @@ class DbStore:
 
     def delete_service_notice(self, notice_id: str) -> bool:
         with self._session() as db:
+            _lock_notice_order(db)
             row = db.get(ServiceNoticeRow, notice_id, with_for_update=True)
             if not row:
                 return False
+            if row.pin_order is not None:
+                _arrange_notice(db, row, False)
             removed = row.attachments or []
             db.delete(row)
             db.commit()

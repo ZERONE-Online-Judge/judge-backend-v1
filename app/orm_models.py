@@ -354,6 +354,8 @@ class ServiceNoticeRow(Base):
     __tablename__ = "service_notices"
 
     service_notice_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    author_handle: Mapped[str | None] = mapped_column(String(24))
+    pin_order: Mapped[int | None] = mapped_column(Integer)
     title: Mapped[str] = mapped_column(String(255))
     summary: Mapped[str] = mapped_column(Text)
     body: Mapped[str] = mapped_column(Text)

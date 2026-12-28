@@ -111,6 +111,7 @@ class StaffAccount(BaseModel):
     contest_roles: dict[str, list[str]] = Field(default_factory=dict)
     protected_master_contests: list[str] = Field(default_factory=list)
     _sso_account_id: str | None = PrivateAttr(default=None)
+    _sso_handle: str | None = PrivateAttr(default=None)
 
     @property
     def sso_account_id(self) -> str | None:
@@ -331,6 +332,8 @@ class JudgeJob(BaseModel):
 
 class ServiceNotice(BaseModel):
     service_notice_id: str = Field(default_factory=new_id)
+    author_handle: str | None = None
+    pin_order: int | None = None
     title: str
     summary: str
     body: str

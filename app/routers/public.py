@@ -159,7 +159,6 @@ def _contest_detail_data(contest_id: str, request: Request):
 @request_database
 def service_notices(request: Request):
     notices = [notice.model_dump(mode="json") for notice in store.service_notices.values()]
-    notices.sort(key=lambda item: item.get("published_at", ""), reverse=True)
     return page(request, notices)
 
 

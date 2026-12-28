@@ -345,7 +345,7 @@ def build_page_metadata(requested_path: str) -> dict:
         elif path == "/notices":
             metadata["links"] = [
                 {"href": f"/notices/{quote(notice.service_notice_id, safe='')}", "label": plain_text(notice.title, 160)}
-                for notice in sorted(store.service_notices.values(), key=lambda item: item.published_at, reverse=True)
+                for notice in store.service_notices.values()
             ] + metadata["links"]
         if path == "/support" or path.startswith("/support/"):
             metadata["links"] = [

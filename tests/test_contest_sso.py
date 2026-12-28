@@ -439,6 +439,58 @@ def test_scoped_admin_bridge_checks_action_without_implied_reads(browser, monkey
     assert edit.status_code == 200 and "body" not in edit.json()["data"]
 
 
+def test_notice_author_and_pinned_order(browser, monkeypatch):
+    client, identity, _ = browser
+    key = "core-admin-secret-abcdefghijklmnopqrstuvwxyz"
+    monkeypatch.setattr(settings, "core_admin_token", SecretStr(key))
+    identity.update(handle="original", permissions=["notices.create", "notices.view"])
+    auth = {"Authorization": "Bearer " + key, "X-Core-Admin-Session": COOKIE}
+    path = "/api/admin/service-notices"
+    public = "/api/public/service-notices"
+
+    def create(title, pinned):
+        response = client.post(path, headers=auth, json={
+            "title": title, "summary": "", "body": "본문", "pinned": pinned, "author_handle": "forged",
+        })
+        assert response.status_code == 200, response.text
+        notice = response.json()["data"]
+        assert notice["author_handle"] == "original"
+        return "/" + notice["service_notice_id"]
+
+    def order(*titles):
+        for url, headers in ((public, {}), (path, auth)):
+            items = client.get(url, headers=headers).json()["data"]
+            assert [(r["title"], r["pin_order"]) for r in items if r["pin_order"]] == list(zip(titles, range(1, len(titles)+1)))
+            assert [r["title"] for r in items[:len(titles)]] == list(titles)
+
+    a, b, c = create("A", True), create("B", True), create("C", False)
+    order("A", "B")
+    assert client.patch(path + a, headers=auth, json={"pinned": False}).status_code == 403
+    identity.update(handle="editor", permissions=["notices.view", "notices.update", "notices.delete"])
+
+    def change(suffix, **body):
+        return client.patch(path + suffix, headers=auth, json=body)
+
+    assert change(c, pin_move="up").status_code == 409
+    assert change(a, pin_move="up").status_code == 409
+    assert change(a, pin_move="down", pinned=False).status_code == 422
+    assert change(c, pinned=True).status_code == 200
+    assert change(a, pin_move="down").status_code == 200
+    order("B", "A", "C")
+    assert change(c, pin_move="up").status_code == 200
+    assert change(a, author_handle="forged", summary="새 요약", emergency=True).status_code == 200
+    order("B", "C", "A")
+    detail = client.get(public + a).json()["data"]
+    assert detail["author_handle"] == "original" and detail["emergency"]
+    assert identity["email"] not in json.dumps(detail)
+    assert change(c, pinned=False).status_code == 200
+    order("B", "A")
+    assert client.delete(path + b, headers=auth).status_code == 200
+    order("A")
+    assert client.delete(path + a, headers=auth).status_code == 200
+    assert client.delete(path + c, headers=auth).status_code == 200
+
+
 def test_email_change_retains_old_contest_membership(browser):
     client, identity, _ = browser
     original = identity["email"]

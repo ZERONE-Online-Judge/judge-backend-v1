@@ -44,6 +44,7 @@ def require_service_master(request: Request, *permissions: str) -> StaffAccount:
                                display_name=identity.display_name, is_service_master=identity.is_service_master,
                                service_permissions=identity.permissions)
         account._sso_account_id = identity.account_id
+        account._sso_handle = identity.handle
         request.state.core_admin_actor = account
         return account
     account = require_staff(request)
