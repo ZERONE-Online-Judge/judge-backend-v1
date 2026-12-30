@@ -119,6 +119,11 @@ def context_metadata(db, problem, active_set, cases):
         .where(ProblemAssetRow.problem_id == problem.problem_id)
         .order_by(ProblemAssetRow.created_at, ProblemAssetRow.asset_id)
     ).all()
+    return build_context(problem, active_set, cases, assets)
+
+
+def build_context(problem, active_set, cases, assets):
+    """Construct the same verification context for single and batched reads."""
     return {
         "catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST,
         "contest_id": problem.contest_id,

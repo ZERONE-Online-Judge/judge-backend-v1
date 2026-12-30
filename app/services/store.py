@@ -177,6 +177,27 @@ def _schedule_status(status: str, start_at: datetime, end_at: datetime, now: dat
     return status
 
 
+def _refresh_schedule(db, row, now):
+    """Serialize automatic starts with approval, rescheduling and conversion."""
+    target = _schedule_status(row.status, row.start_at, row.end_at, now)
+    if target == row.status:
+        return False
+    db.refresh(row, with_for_update=True)
+    target = _schedule_status(row.status, row.start_at, row.end_at, now)
+    if target == row.status:
+        return False
+    if row.status in ("scheduled", "open") and target in ("running", "ended"):
+        from app.services.contest_certification import can_launch
+        if not can_launch(db, row):
+            from app.services.certification_notifications import enqueue
+            enqueue(db, row.contest_id, "held")
+            # A missed start cannot release statements via the after-end policy.
+            # Retain the dates for the operator to reschedule explicitly.
+            target = ContestStatus.SCHEDULE_TBD.value
+    row.status = target
+    return True
+
+
 def _session_token_claims(token: str, expected_type: str) -> dict | None:
     if token.count(".") != 2:
         return None if sso_client.enabled() else {}
@@ -859,9 +880,7 @@ class DbStore:
             if not found:
                 return None
             row, locked, has_submissions = found
-            status = _schedule_status(row.status, row.start_at, row.end_at, now_utc())
-            if status != row.status:
-                row.status = status
+            if _refresh_schedule(db, row, now_utc()):
                 db.commit()
             db.info.setdefault("request_contest_policies", {})[contest_id] = row
             return _contest(row, release_locked=locked, scoring_locked=locked or has_submissions)
@@ -946,13 +965,8 @@ class DbStore:
         with self._session() as db:
             rows = db.scalars(select(ContestRow)).all()
             changed = False
-            for row in rows:
-                status = row.status
-                start_at = _aware(row.start_at)
-                end_at = _aware(row.end_at)
-                next_status = _schedule_status(status, start_at, end_at, now)
-                if next_status != status:
-                    row.status = next_status
+            for row in sorted(rows, key=lambda item: item.contest_id):
+                if _refresh_schedule(db, row, now):
                     changed = True
             if changed:
                 db.commit()
@@ -2915,6 +2929,9 @@ class DbStore:
         freeze_submission_count_visible: bool = True,
         presentation_freeze_alert_minutes: list[int] | None = None,
         presentation_end_alert_minutes: list[int] | None = None,
+        certification_actor: StaffAccount | None = None,
+        certification_received: datetime | None = None,
+        certification_inquiry_id: str | None = None,
     ) -> Contest:
         if scoring_mode not in scoring.SCORING_MODES:
             raise AppError(422, "scoring_mode_invalid", "채점 방식은 ICPC 또는 IOI를 선택하세요.")
@@ -2943,6 +2960,10 @@ class DbStore:
                 presentation_end_alert_minutes=normalize_alert_minutes(presentation_end_alert_minutes) if presentation_end_alert_minutes is not None else default_alert_minutes(),
             )
             db.add(row)
+            if certification_actor is not None:
+                from app.services.contest_certification import begin_application
+                db.flush()
+                begin_application(db, row, certification_actor, certification_received or now_utc(), certification_inquiry_id)
             db.commit()
             db.refresh(row)
             return _contest(row, release_locked=False, scoring_locked=False)
@@ -3814,6 +3835,7 @@ class DbStore:
                 .with_for_update().execution_options(populate_existing=True))
             if not row:
                 return None
+            before_start = row.status in ("draft", "schedule_tbd", "scheduled", "open")
             require_unchanged_ended_schedule(row, values)
             if "scoring_mode" in values:
                 if values["scoring_mode"] not in scoring.SCORING_MODES:
@@ -3855,7 +3877,14 @@ class DbStore:
             if row.problem_access_after_end == ContestResourceAccess.PRIVATE.value:
                 row.editorial_access_after_end = ContestResourceAccess.PRIVATE.value
                 row.mock_judging_enabled = False
-            row.status = _schedule_status(row.status, row.start_at, row.end_at, now_utc())
+            target = _schedule_status(row.status, row.start_at, row.end_at, now_utc())
+            if before_start and (row.status in ("running", "ended", "finalized", "archived")
+                                 or target in ("running", "ended")):
+                from app.services.contest_certification import can_launch
+                if not can_launch(db, row):
+                    raise AppError(409, "certification_pending",
+                        "ZOJ 최종 승인 전에는 대회를 시작하거나 종료할 수 없습니다. 인증을 완료하거나 일반 대회로 전환하세요.")
+            row.status = target
             db.commit()
             db.refresh(row)
             return _contest_models(db, [row])[row.contest_id]

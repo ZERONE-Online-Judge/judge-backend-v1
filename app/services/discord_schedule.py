@@ -222,6 +222,10 @@ def _load_delivery(claim: Claim) -> tuple[str, dict] | None:
             description = "이 채널에서 대회 일정과 게시판 질문 알림을 받을 수 있습니다."
             href = f"{contest_path}/board"
         else:
+            if contest.status in ("scheduled", "open"):
+                from app.services.contest_certification import can_launch
+                if not can_launch(db, contest):
+                    return None
             title = discord._plain_text(contest.title, 256)
             description = _timing_description(contest, event)
             if description is None:

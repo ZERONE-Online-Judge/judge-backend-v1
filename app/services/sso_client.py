@@ -14,7 +14,8 @@ from app.settings import settings
 COOKIE = "zoj_identity"
 ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 _ACTION = re.compile(
-    r"session|logout|profile|accounts/(?:by-email|[A-Za-z0-9_-]{1,64})"
+    r"session|logout|profile|contest-qualifications|certification-event|certification-application"
+    r"|accounts/(?:by-email|[A-Za-z0-9_-]{1,64})"
     r"|sessions/[A-Za-z0-9_-]{1,64}/introspect|mail(?:/[A-Za-z0-9_-]{1,64}(?:/cancel)?)?"
 )
 
@@ -68,6 +69,8 @@ def call(action: str, body: dict, *, timeout: float | None = None) -> dict:
                            {"reason": result["error"].get("details", {}).get("reason", "")})
         if response.status_code in {401, 404}:
             code = result["error"]["code"]
+            if action == "certification-application" and code == "application_not_found":
+                raise AppError(404, code, "인증 대회 신청서를 찾을 수 없습니다.")
             if code in {"authentication_required", "account_not_found"}:
                 raise AppError(response.status_code, code, "ZOJ SSO 계정 또는 세션을 확인할 수 없습니다.")
             if code == "mail_not_found" and action.startswith("mail/") and response.status_code == 404:

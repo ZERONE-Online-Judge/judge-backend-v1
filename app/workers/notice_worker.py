@@ -12,6 +12,7 @@ from app.services.discord_webhooks import process_next as deliver_discord_questi
 from app.services.discord_schedule import process_next as deliver_discord_schedule
 from app.services.discord_schedule import stage_due as stage_discord_schedule
 
+from app.services.certification_notifications import deliver_next, stage_reminders
 from app.services.store import store
 from app.settings import settings
 
@@ -84,12 +85,12 @@ async def run_package_cleanup() -> None:
         await asyncio.sleep(60)
 
 
-async def run_discord_forever(work: Callable[[], bool | None], label: str, poll_interval: float) -> None:
+async def run_delivery_forever(work: Callable[[], bool | None], label: str, poll_interval: float) -> None:
     while True:
         try:
             worked = await asyncio.to_thread(work)
         except Exception as exc:
-            print(f"[notice-worker] Discord {label} failed: {type(exc).__name__}", flush=True)
+            print(f"[notice-worker] {label} failed: {type(exc).__name__}", flush=True)
             worked = False
         await asyncio.sleep(0.1 if worked else poll_interval)
 
@@ -99,10 +100,12 @@ async def run_notice_and_discord() -> None:
     schedule_poll_interval = min(poll_interval, 2.0)
     async with asyncio.TaskGroup() as workers:
         workers.create_task(run_forever())
+        workers.create_task(run_delivery_forever(stage_reminders, "certification reminders", 300))
+        workers.create_task(run_delivery_forever(deliver_next, "certification delivery", poll_interval))
         workers.create_task(run_package_cleanup())
-        workers.create_task(run_discord_forever(deliver_discord_question, "question delivery", poll_interval))
-        workers.create_task(run_discord_forever(stage_discord_schedule, "schedule staging", schedule_poll_interval))
-        workers.create_task(run_discord_forever(deliver_discord_schedule, "schedule delivery", schedule_poll_interval))
+        workers.create_task(run_delivery_forever(deliver_discord_question, "question delivery", poll_interval))
+        workers.create_task(run_delivery_forever(stage_discord_schedule, "schedule staging", schedule_poll_interval))
+        workers.create_task(run_delivery_forever(deliver_discord_schedule, "schedule delivery", schedule_poll_interval))
 
 
 def main() -> None:

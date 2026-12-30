@@ -17,6 +17,7 @@ from app.settings import settings
 from app.services.authz import require_service_master
 from app.services.change_notices import ChangeNoticeRoute
 from app.services.contest_roles import title_for_roles
+from app.services.contest_certification import management_status
 from app.services.errors import AppError, not_found
 from app.services.mail_templates import absolute_url, format_korean_datetime, operator_assignment_mail, render_branded_email
 from app.services.mail_logs import list_mail_logs, mail_log_filters, mail_log_preview
@@ -121,6 +122,8 @@ def _admin_judge_job_payload(job, actor):
 
 
 class ContestCreateRequest(BaseModel):
+    certification_requested: StrictBool = False
+    certification_inquiry_id: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
     scoring_mode: Literal["icpc", "ioi"] = "icpc"
     freeze_submission_count_visible: bool = True
     title: str | None = None
@@ -239,7 +242,10 @@ def admin_mail_usage(request: Request, response: Response):
 @router.get("/admin/contests")
 async def admin_contests(request: Request):
     require_service_master(request, "contest.view")
-    return page(request, [contest.model_dump(mode="json") for contest in store.contests.values()])
+    entries = store.contests
+    states = management_status(list(entries))
+    return page(request, [c.model_dump(mode="json") | states.get(c.contest_id, {"zoj_certified": False})
+                          for c in entries.values()])
 
 
 @router.post("/admin/contests")
@@ -260,6 +266,16 @@ async def create_contest(payload: ContestCreateRequest, request: Request):
             raise AppError(409, "contest_owner_target_invalid", "해당 계정은 대회 총괄로 배정할 수 없습니다.")
     if operator_email and store.is_service_master_email(operator_email):
         raise AppError(409, "service_master_operator_immutable", "서비스 마스터는 모든 대회 권한을 자동으로 가지므로 대회 운영자로 추가할 수 없습니다.")
+    received = None
+    if payload.certification_inquiry_id:
+        if not payload.certification_requested or not has_service_permission(account, "inquiries.view"):
+            raise AppError(403, "permission_denied", "인증 신청서를 연결할 권한이 없습니다.")
+        from app.services import sso_client
+        receipt = await run_in_threadpool(sso_client.call, "certification-application",
+                                          {"inquiry_id": payload.certification_inquiry_id})
+        received = datetime.fromtimestamp(receipt["created_at"], tz=now_utc().tzinfo)
+    if payload.certification_requested and payload.status != ContestStatus.DRAFT:
+        raise AppError(422, "certification_draft", "인증 대회는 초안으로 만든 뒤 일정을 확정해 주세요.")
     contest = store.create_contest(
         payload.title,
         payload.organization_name,
@@ -277,6 +293,9 @@ async def create_contest(payload: ContestCreateRequest, request: Request):
         visibility_after_end=payload.visibility_after_end,
         presentation_freeze_alert_minutes=payload.presentation_freeze_alert_minutes,
         presentation_end_alert_minutes=payload.presentation_end_alert_minutes,
+        certification_actor=account if payload.certification_requested else None,
+        certification_received=received,
+        certification_inquiry_id=payload.certification_inquiry_id,
     )
     if operator_email:
         try:
@@ -313,6 +332,7 @@ async def admin_contest_lookup(request: Request):
     actor = require_service_master(request, "contest.view", "contest.owner.assign", "contest.admin.view", "contest.update", "contest.delete")
     can_assign_owner = has_service_permission(actor, "contest.owner.assign")
     contests = store.contests
+    states = management_status(list(contests))
     owner_names = {}
     if can_assign_owner:
         with store._session() as db:
@@ -320,6 +340,7 @@ async def admin_contest_lookup(request: Request):
                 .join(StaffAccountRow, StaffAccountRow.staff_account_id == ContestRow.owner_staff_account_id)).all())
     return page(request, [
         {"contest_id": c.contest_id, "title": c.title, "status": c.status.value,
+         **states.get(c.contest_id, {}),
          **({"owner_name": owner_names.get(c.contest_id)} if can_assign_owner else {})}
         for c in contests.values()
     ])
@@ -331,7 +352,7 @@ async def admin_contest_detail(contest_id: str, request: Request):
     contest = store.get_contest(contest_id)
     if not contest or store.is_contest_deleted(contest_id):
         raise not_found()
-    return ok(request, contest.model_dump(mode="json"))
+    return ok(request, contest.model_dump(mode="json") | management_status([contest_id]).get(contest_id, {"zoj_certified": False}))
 
 
 @router.patch("/admin/contests/{contest_id}")
@@ -509,8 +530,18 @@ async def delete_service_notice(notice_id: str, request: Request):
 
 
 @router.get("/admin/contact-inquiries")
-async def admin_contact_inquiries(request: Request):
-    require_service_master(request, "inquiries.view")
+async def admin_contact_inquiries(request: Request, certification_inquiry_id: str | None = None):
+    actor = require_service_master(request, "inquiries.view")
+    if certification_inquiry_id:
+        from app.orm_models import ContestCertificationRow
+        from app.services.request_sessions import current_session
+
+        if not has_service_permission(actor, "contest.create"):
+            raise AppError(403, "permission_denied", "대회 생성 권한이 필요합니다.")
+        with current_session() as db:
+            linked = db.scalar(select(ContestCertificationRow.contest_id).where(
+                ContestCertificationRow.inquiry_id == certification_inquiry_id))
+        return ok(request, {"contest_id": linked})
     inquiries = [item.model_dump(mode="json") for item in store.contact_inquiries.values()]
     inquiries.sort(key=lambda item: item.get("created_at", ""), reverse=True)
     return page(request, inquiries)

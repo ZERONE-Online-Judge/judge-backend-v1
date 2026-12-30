@@ -20,7 +20,7 @@ from fastapi.exceptions import RequestValidationError
 
 from app.routers import admin, analytics, auth, internal_judge, operator, participant, public, presentation, seo, seo_documents, storage
 from app.routers import problem_archives, verification_ai, editor_bridge, editor_library, editor_mail, editor_auth, editor_judging
-from app.routers import core_admin, language_service
+from app.routers import certification, core_admin, language_service
 from app.services.errors import AppError
 from app.services import sso_client
 from app.services.package_operation_cleanup import recover as recover_package_operations
@@ -435,7 +435,7 @@ async def operational_audit_middleware(request: Request, call_next):
     account = None
     before = None
     if request.method.upper() in AUDITED_METHODS and scope:
-        if not secret_settings:
+        if not secret_settings and not path.rstrip("/").endswith("/certification"):
             request, payload_details = await _audit_request_payload(request)
         payload_details["entities"] = _audit_path_entities(path)
         before = await run_in_threadpool(_audit_existing_values, path, payload_details.get("body"))
@@ -482,7 +482,7 @@ async def operational_audit_middleware(request: Request, call_next):
             target_values = None
         elif OPERATOR_PATH.fullmatch(path) and request.method.upper() != "DELETE":
             target_values = after
-        extra = {}
+        extra = getattr(request.state, "certification_audit", {})
         if response.status_code < 400 and getattr(request.state, "editor_import_details", None):
             extra = request.state.editor_import_details
         if response.status_code < 400 and getattr(request.state, "audit_rejudge", None):
@@ -549,6 +549,7 @@ app.include_router(language_service.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
 app.include_router(core_admin.router, prefix="/api")
 app.include_router(operator.router, prefix="/api")
+app.include_router(certification.router, prefix="/api")
 app.include_router(problem_archives.router, prefix="/api")
 app.include_router(editor_bridge.router, prefix="/api")
 app.include_router(editor_library.router, prefix="/api")

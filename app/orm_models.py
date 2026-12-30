@@ -955,3 +955,29 @@ class CoreJudgeDispatchRow(Base):
     assignment: Mapped[dict] = mapped_column(JSON)
     queue: Mapped[str] = mapped_column(String(8))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, index=True)
+
+
+class ContestCertificationRow(Base):
+    """Private checklist, never serialized as a contest setting."""
+    __tablename__ = "contest_certifications"
+    inquiry_id: Mapped[str | None] = mapped_column(String(36), nullable=True, unique=True, index=True)
+
+    contest_id: Mapped[str] = mapped_column(ForeignKey("contests.contest_id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    checklist: Mapped[dict] = mapped_column(JSON, nullable=False)
+    snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(120), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    certified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    __mapper_args__ = {"version_id_col": revision}
+
+
+class CertificationEventRow(Base):
+    """Committed with the decision, removed after the SSO inbox acknowledges it."""
+    __tablename__ = "certification_events"
+
+    event_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    contest_id: Mapped[str] = mapped_column(ForeignKey("contests.contest_id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(24))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True, nullable=True)

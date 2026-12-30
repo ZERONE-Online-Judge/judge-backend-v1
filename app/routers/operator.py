@@ -19,6 +19,7 @@ from app.services.automatic_notices import time_update_notice_body
 from app.services.change_notices import ChangeNoticeRoute, allows_live_problem_change, confirm_change
 from app.services.contest_roles import ContestOperatorCreateRequest, ContestOperatorUpdateRequest, title_for_roles
 from app.services.contest_visibility import contest_has_ended, require_unchanged_ended_schedule
+from app.services.contest_certification import certified_ids
 from app.services.errors import AppError, not_found, permission_denied
 from app.services.mail_templates import absolute_url, operator_assignment_mail, render_branded_email
 from app.services.package_builder import PackageBuildError, package_role, is_editor_source_asset, testlib_header_assets
@@ -526,7 +527,8 @@ def _test_submission_payload(account, contest_id: str, submission) -> dict:
 async def operator_contests(request: Request):
     account = require_staff(request)
     contests = store.accessible_contests_for_staff(account)
-    return page(request, [contest.model_dump(mode="json") for contest in contests])
+    certified = certified_ids([c.contest_id for c in contests])
+    return page(request, [c.model_dump(mode="json") | {"zoj_certified": c.contest_id in certified} for c in contests])
 
 
 @router.get("/operator/contests/{contest_id}/dashboard")
@@ -544,7 +546,7 @@ async def operator_dashboard(contest_id: str, request: Request):
     return ok(
         request,
         {
-            "contest": contest.model_dump(mode="json"),
+            "contest": contest.model_dump(mode="json") | {"zoj_certified": bool(certified_ids([contest_id]))},
             "divisions": [division.model_dump(mode="json") for division in store.contest_divisions(contest_id)],
             "participant_count": len(participant_teams) if can_view_participants else 0,
             **({"participation_counts": store.contest_participation_counts(contest_id)} if can_view_participants else {}),

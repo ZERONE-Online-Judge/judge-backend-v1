@@ -7,6 +7,7 @@ from pydantic import BaseModel, EmailStr, Field
 from app.models import now_utc
 from app.settings import settings
 from app.services.authz import bearer_token
+from app.services.contest_certification import certified_ids
 from app.services.contest_credits import contest_credit_assignments, contest_staff_credits
 from app.services.contest_visibility import contest_payload_for_view, participation_counts_visible, visible_private_contest_ids
 from app.services import core_judge_status, sso_client
@@ -101,7 +102,10 @@ def contests(request: Request, response: Response):
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["Vary"] = "Authorization"
     allowed_ids = visible_private_contest_ids(bearer_token(request))
-    return page(request, [_contest_payload(contest, request, enforce_access=False) for contest in store.visible_public_contests(allowed_ids)])
+    entries = store.visible_public_contests(allowed_ids)
+    certified = certified_ids([c.contest_id for c in entries])
+    return page(request, [_contest_payload(c, request, enforce_access=False) |
+                          {"zoj_certified": c.contest_id in certified} for c in entries])
 
 
 @router.get(CONTEST_REMINDERS_PATH)
@@ -148,7 +152,7 @@ def _contest_detail_data(contest_id: str, request: Request):
         raise not_found()
     participant = _contest_participant(contest, request)
     return {
-        "contest": contest_payload_for_view(contest, participant),
+        "contest": contest_payload_for_view(contest, participant) | {"zoj_certified": bool(certified_ids([contest_id]))},
         "problem_restriction": effective_problem_restriction(contest, participant["team"], participant["member"]).value if participant else "none",
         "divisions": [division.model_dump(mode="json") for division in store.contest_divisions(contest_id)],
         **(store.contest_participation_counts(contest_id) if participation_counts_visible(contest) else {}),
