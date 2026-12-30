@@ -558,6 +558,70 @@ def test_reminders_only_once_for_each_schedule_and_stale_submission(contest, mon
         assert sorted(kinds) == ["applied", "deadline", "review", "submitted"]
 
 
+@pytest.mark.parametrize("missing", ["history", "qualification"])
+def test_owner_requires_level_a_and_prior_experience(contest, monkeypatch, missing):
+    _, _, path, _, owner, _, body = contest
+    if missing == "history":
+        body["checklist"]["history_proof"] = ""
+    else:
+        lookup = cert.qualifications
+
+        def unqualified_owner(people):
+            profiles = lookup(people)
+            for sid, person in people.items():
+                if person["owner"]:
+                    profiles[sid] = {"solved_count": 999}
+            return profiles
+
+        monkeypatch.setattr(cert, "qualifications", unqualified_owner)
+    data = client.put(path, headers=owner, json=body).json()["data"]
+    assert next(m for m in data["members"] if m["owner"])["level"] == "A"
+    assert not data["steps"][1] and not data["schedule"]["submitted_at"]
+
+
+def test_operator_changes_after_approval_preserve_the_review_and_launch(contest):
+    from app.orm_models import CertificationEventRow
+
+    cid, pid, path, admin, owner, _, body = contest
+    body["revision"] = client.put(path, headers=owner, json=body).json()["data"]["revision"]
+    body["checklist"]["reviewed"] = True
+    approved = client.put(path, headers=admin, json=body).json()["data"]
+    assert approved["certified_at"]
+    reader = body["checklist"]["problems"][pid]["reviewers"][0]
+    with cert.SessionLocal() as db:
+        email = db.get(cert.StaffAccountRow, reader).email
+    store.upsert_contest_operator(cid, f"{uuid4().hex}@zoj.com", "New reviewer", ["problem_reviewer"])
+    assert cert.certified_ids([cid]) == {cid}
+    assert store.remove_contest_operator(cid, email)
+    data = client.get(path, headers=admin).json()["data"]
+    assert data["certified_at"] == approved["certified_at"] and not data["stale"]
+    assert data["members"] == approved["members"] and all(data["steps"])
+    assert data["checklist"] == approved["checklist"]
+    assert cert.certified_ids([cid]) == {cid}
+    cert.certification_notifications.stage_reminders()
+    with cert.SessionLocal.begin() as db:
+        assert cert.can_launch(db, db.get(cert.ContestRow, cid))
+        assert not db.query(CertificationEventRow).filter_by(contest_id=cid, kind="review").count()
+        db.get(ProblemRow, pid).time_limit_ms += 100
+    assert not cert.certified_ids([cid])
+    assert client.get(path, headers=admin).json()["data"]["stale"]
+    cert.certification_notifications.stage_reminders()
+    with cert.SessionLocal() as db:
+        assert not cert.can_launch(db, db.get(cert.ContestRow, cid))
+        assert db.query(CertificationEventRow).filter_by(contest_id=cid, kind="review").count() == 1
+
+
+def test_unapproved_review_still_checks_current_staff(contest):
+    cid, _, path, admin, owner, _, body = contest
+    submitted = client.put(path, headers=owner, json=body).json()["data"]
+    store.upsert_contest_operator(cid, f"{uuid4().hex}@zoj.com", "Another author", ["problem_author"])
+    data = client.get(path, headers=admin).json()["data"]
+    assert data["stale"] and not data["checklist"]["qualifications"]
+    body["revision"] = submitted["revision"]
+    body["checklist"]["reviewed"] = True
+    assert client.put(path, headers=admin, json=body).status_code == 409
+
+
 def test_retrospective_is_single_contest_only_and_not_a_start_permission(contest):
     from app.services.errors import AppError
 
@@ -575,10 +639,49 @@ def test_retrospective_is_single_contest_only_and_not_a_start_permission(contest
         assert cert.award_retrospective(db, cid, **params)
         assert not cert.award_retrospective(db, cid, **params)
         assert not cert.can_launch(db, row)
+        # Historical awards issued before the separate organization field.
+        award = db.get(cert.ContestCertificationRow, cid)
+        award.snapshot = {k: v for k, v in award.snapshot.items() if k != "organization"}
     assert cert.certified_ids([cid]) == {cid}
+    store.upsert_contest_operator(cid, f"{uuid4().hex}@zoj.com", "New staff", ["problem_reviewer"])
+    for endpoint, headers in (
+        ("/api/public/contests", {}),
+        ("/api/operator/contests", admin),
+        ("/api/admin/contests", admin),
+    ):
+        rows = client.get(endpoint, headers=headers).json()["data"]
+        assert next(item for item in rows if item["contest_id"] == cid)["zoj_certified"]
+    assert client.get("/api/public/contests/" + cid).json()["data"]["contest"]["zoj_certified"]
     data = client.get(path, headers=admin).json()["data"]
     assert data["retrospective"] and data["certified_at"] and not data["can_edit"]
     assert not data["schedule"]["submitted_at"] and not data["checklist"]["reviewed"]
     assert client.put(path, headers=admin, json=body).status_code == 403
     assert client.put(path, headers=admin, json=transition(data, "force", "Withdraw")).status_code == 200
     assert not cert.certified_ids([cid])
+
+
+@pytest.mark.parametrize("change", ["problem", "title", "organization", "reopened"])
+def test_retrospective_only_covers_the_original_completed_contest(contest, change):
+    cid, pid, path, admin, *_ = contest
+    with cert.SessionLocal.begin() as db:
+        row = db.get(cert.ContestRow, cid)
+        row.status = "ended"
+        row.start_at = cert.now_utc() - timedelta(days=2)
+        row.end_at = cert.now_utc() - timedelta(days=1)
+        db.flush()
+        db.refresh(row)
+        assert cert.award_retrospective(db, cid, expected_title=row.title, reason="Historical decision", actor="ZOJ")
+    assert cert.certified_ids([cid]) == {cid}
+    with cert.SessionLocal.begin() as db:
+        row = db.get(cert.ContestRow, cid)
+        if change == "problem":
+            db.get(ProblemRow, pid).statement = "Replacement"
+        elif change == "title":
+            row.title = "Another contest"
+        elif change == "organization":
+            row.organization_name = "Another organization"
+        else:
+            row.status = "open"
+    assert not cert.certified_ids([cid])
+    data = client.get(path, headers=admin).json()["data"]
+    assert data["stale"] and not data["certified_at"]

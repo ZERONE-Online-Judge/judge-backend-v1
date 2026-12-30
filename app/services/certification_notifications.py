@@ -34,8 +34,8 @@ def enqueue(db, contest_id, kind, *, key=None):
     )
 
 
-def due_reminder(contest, row, current, now):
-    from app.services.contest_certification import utc
+def due_reminder(contest, row, facts, now):
+    from app.services.contest_certification import matches_review, utc
 
     if not row or not row.checklist["applied"] or contest.status not in ("open", "scheduled"):
         return None
@@ -43,7 +43,7 @@ def due_reminder(contest, row, current, now):
     if start <= now:
         return None
     submitted = row.snapshot.get("submitted_at")
-    if submitted and row.snapshot["fingerprint"] != current:
+    if submitted and not matches_review(contest, row, facts):
         return ("review", submitted)
     deadline = start - timedelta(days=7)
     if not submitted or datetime.fromisoformat(submitted) > deadline:
@@ -72,7 +72,7 @@ def stage_reminders():
         facts = evidence(db, submitted) if submitted else {}
         for contest, row in pairs:
             cid = contest.contest_id
-            due = due_reminder(contest, row, facts.get(cid, {}).get("fingerprint"), now)
+            due = due_reminder(contest, row, facts.get(cid), now)
             if due:
                 enqueue(db, cid, due[0], key=due[1])
 
@@ -109,8 +109,8 @@ def deliver_next():
             from app.services.contest_certification import evidence
 
             row = db.get(ContestCertificationRow, cid)
-            current = evidence(db, {cid: contest})[cid]["fingerprint"]
-            due = due_reminder(contest, row, current, now_utc())
+            facts = evidence(db, {cid: contest})[cid]
+            due = due_reminder(contest, row, facts, now_utc())
             if not due or next_event.event_id != reminder_id(cid, *due):
                 db.delete(next_event)
                 return True

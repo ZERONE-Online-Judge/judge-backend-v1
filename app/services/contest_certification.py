@@ -105,6 +105,24 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str, ensure_ascii=False).encode()).hexdigest()
 
 
+def _contest_fingerprint(contest, roster, versions):
+    return digest(
+        [
+            roster,
+            versions,
+            contest.title,
+            contest.allowed_languages,
+            contest.scoring_mode,
+            contest.start_at,
+            contest.end_at,
+        ]
+    )
+
+
+def _completed(contest):
+    return contest.status in ("ended", "finalized", "archived") and utc(contest.end_at) < now_utc()
+
+
 def evidence(db, contests, *, include_reports=False):
     """Batch the same source data for a checklist or a list of previously certified contests."""
     people = {cid: {} for cid in contests}
@@ -233,38 +251,60 @@ def evidence(db, contests, *, include_reports=False):
             "versions": versions,
             "people": people[cid],
             "problems": issues[cid],
-            "fingerprint": digest(
-                [
-                    roster,
-                    versions,
-                    contest.title,
-                    contest.allowed_languages,
-                    contest.scoring_mode,
-                    contest.start_at,
-                    contest.end_at,
-                ]
-            ),
+            "fingerprint": _contest_fingerprint(contest, roster, versions),
+            "organization": digest([contest.organization_name, contest.organizer_name]),
         }
     return result
 
 
+def _matches_award(contest, facts, fingerprint, roster, organization, retrospective):
+    # Freeze the approved roster, including for awards made before the organization
+    # was tracked separately. Always compare the live problem set and contest settings.
+    if retrospective and not _completed(contest):
+        return False
+    if organization is not None and organization != facts["organization"]:
+        return False
+    return fingerprint == _contest_fingerprint(contest, roster, facts["versions"])
+
+
+def matches_review(contest, row, facts):
+    snapshot = row.snapshot
+    if not row.certified_at:
+        return snapshot["fingerprint"] == facts["fingerprint"]
+    return _matches_award(
+        contest,
+        facts,
+        snapshot["fingerprint"],
+        snapshot["roster"],
+        snapshot.get("organization"),
+        snapshot.get("retrospective"),
+    )
+
+
 def certified_ids(contest_ids):
-    """Never serve a badge for a different problem set, roster or judging configuration."""
+    """Check the same approved version as the checklist without loading private review data."""
     if not contest_ids:
         return set()
     with current_session() as db:
+        snapshot = ContestCertificationRow.snapshot
         rows = db.execute(
-            select(ContestRow, ContestCertificationRow.snapshot["fingerprint"].as_string())
+            select(
+                ContestRow,
+                snapshot["fingerprint"].as_string(),
+                snapshot["roster"].as_string(),
+                snapshot["organization"].as_string(),
+                snapshot["retrospective"].as_boolean(),
+            )
             .join(ContestCertificationRow)
             .where(ContestRow.contest_id.in_(contest_ids), ContestCertificationRow.certified_at.is_not(None))
         ).all()
         if not rows:
             return set()
-        live = evidence(db, {contest.contest_id: contest for contest, _ in rows})
+        live = evidence(db, {contest.contest_id: contest for contest, *_ in rows})
         return {
             contest.contest_id
-            for contest, fingerprint in rows
-            if fingerprint == live[contest.contest_id]["fingerprint"]
+            for contest, *award in rows
+            if _matches_award(contest, live[contest.contest_id], *award)
         }
 
 
@@ -276,7 +316,7 @@ def can_launch(db, contest):
     if not row.certified_at or row.snapshot.get("retrospective"):
         return False
     cid = contest.contest_id
-    return row.snapshot["fingerprint"] == evidence(db, {cid: contest})[cid]["fingerprint"]
+    return matches_review(contest, row, evidence(db, {cid: contest})[cid])
 
 
 def management_status(contest_ids):
@@ -346,19 +386,13 @@ def award_retrospective(db, cid, *, expected_title, reason, actor):
     """Offline administrative action for a completed event. No invented review history."""
     contest, row, facts = _read(db, cid, lock=True)
     now = now_utc()
-    if (
-        contest.title != expected_title
-        or contest.status not in ("ended", "finalized", "archived")
-        or utc(contest.end_at) >= now
-        or not reason.strip()
-        or not actor.strip()
-    ):
+    if contest.title != expected_title or not _completed(contest) or not reason.strip() or not actor.strip():
         raise AppError(409, "not_historical", "종료된 대회와 인증 사유를 확인하세요.")
     if row:
         if row.snapshot.get("retrospective") and row.certified_at:
             return False
         raise conflict()
-    snapshot = {key: facts[key] for key in ("fingerprint", "roster", "versions")} | {
+    snapshot = {key: facts[key] for key in ("fingerprint", "roster", "versions", "organization")} | {
         "profiles": {},
         "history": 0,
         "retrospective": True,
@@ -410,7 +444,7 @@ def convert(cid, actor, can_review, change):
             if (
                 contest.status in ("scheduled", "open")
                 and utc(contest.start_at) <= now_utc()
-                and (not row.certified_at or row.snapshot["fingerprint"] != facts["fingerprint"])
+                and (not row.certified_at or not matches_review(contest, row, facts))
             ):
                 contest.status = "schedule_tbd"
             row.certified_at = None
@@ -464,10 +498,12 @@ def conflict():
     return AppError(409, "checklist_changed", "심사 자료가 변경되었습니다. 새로 불러온 후 다시 확인해 주세요.")
 
 
-def latest_sheet(row, facts):
+def latest_sheet(contest, row, facts):
     sheet = Checklist.model_validate(row.checklist) if row else Checklist()
     stale = bool(
-        row and row.snapshot["fingerprint"] != facts["fingerprint"] and sheet != Checklist(applied=sheet.applied)
+        row
+        and (row.certified_at or sheet != Checklist(applied=sheet.applied))
+        and not matches_review(contest, row, facts)
     )
     if stale:
         # Preserve unrelated work, but never carry a signature onto changed content.
@@ -680,7 +716,7 @@ def inspect_checklist(cid, actor, can_edit, can_review, update=None):
         update = None
     with SessionLocal() as db:
         contest, row, facts = _read(db, cid)
-        sheet, stale = latest_sheet(row, facts)
+        sheet, stale = latest_sheet(contest, row, facts)
         revision = row.revision if row else 0
         retrospective = bool(row and row.snapshot.get("retrospective"))
         if update:
@@ -695,14 +731,21 @@ def inspect_checklist(cid, actor, can_edit, can_review, update=None):
             if update.checklist.reviewed and update.checklist.model_copy(update={"reviewed": False}) != sheet:
                 raise AppError(422, "review_changed", "최종 확인 전에 수정한 심사 자료를 저장해 주세요.")
             sheet = update.checklist
-        results = test_results(db, cid, facts["people"])
-        history = operating_history(db, cid, facts["people"])
+        # The checklist describes who reviewed the submitted problems. Permissions
+        # and notifications continue to use the current operators.
+        frozen = row and row.certified_at and not stale and "approved_people" in row.snapshot
+        if frozen:
+            facts["people"] = row.snapshot["approved_people"]
+            results = row.snapshot["approved_results"]
+            history = row.snapshot["history"]
+        else:
+            results = test_results(db, cid, facts["people"])
+            history = operating_history(db, cid, facts["people"])
     prev = row.snapshot if row else {}
     profiles = {}
     if sheet.prepared:
-        if row and row.certified_at and not stale and not update:
+        if frozen:
             profiles = row.snapshot["profiles"]
-            history = row.snapshot["history"]
         else:
             profiles = qualifications(facts["people"])
     assessment = assess(sheet, facts, profiles, results, history)
@@ -732,7 +775,7 @@ def inspect_checklist(cid, actor, can_edit, can_review, update=None):
                 row = ContestCertificationRow(contest_id=cid)
                 db.add(row)
             row.checklist = sheet.model_dump()
-            row.snapshot = {key: live[key] for key in ("fingerprint", "roster", "versions")} | {
+            row.snapshot = {key: live[key] for key in ("fingerprint", "roster", "versions", "organization")} | {
                 "profiles": profiles,
                 "history": history,
             }
@@ -740,6 +783,11 @@ def inspect_checklist(cid, actor, can_edit, can_review, update=None):
             if dates["applied_at"] and not prev.get("applied_at"):
                 events.append(event(actor, "applied"))
             if sheet.reviewed:
+                row.snapshot["approved_people"] = {
+                    sid: {key: person[key] for key in ("name", "title", "role", "owner")}
+                    for sid, person in live["people"].items()
+                }
+                row.snapshot["approved_results"] = dict(results)
                 events.append(event(actor, "approved"))
                 certification_notifications.enqueue(db, cid, "approved")
             elif dates["submitted_at"] and dates["timely"] and dates["submitted_at"] != prev.get("submitted_at"):
