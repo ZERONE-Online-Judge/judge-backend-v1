@@ -227,11 +227,8 @@ def test_sitemap_is_valid_xml_escapes_path_content_and_has_no_fabricated_lastmod
     assert "<priority>" not in xml
 
 
-def test_robots_advertises_canonical_sitemap_without_blocking_noindex_documents():
+def test_robots_disallows_all_crawling_without_listing_internal_routes():
     response = client.get("/api/robots.txt")
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/plain")
-    assert "Sitemap: https://zoj.kr/sitemap.xml" in response.text
-    assert "Disallow:" not in response.text
-    assert "Disallow: /operator" not in response.text
-    assert "Disallow: /login" not in response.text
+    assert response.text == "User-agent: *\nDisallow: /\n"
