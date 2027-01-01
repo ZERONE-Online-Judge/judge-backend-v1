@@ -232,7 +232,6 @@ def test_robots_advertises_canonical_sitemap_without_blocking_noindex_documents(
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/plain")
     assert "Sitemap: https://zoj.kr/sitemap.xml" in response.text
-    assert "Disallow: /api/" in response.text
-    assert "Disallow: /minio/" in response.text
+    assert "Disallow:" not in response.text
     assert "Disallow: /operator" not in response.text
     assert "Disallow: /login" not in response.text

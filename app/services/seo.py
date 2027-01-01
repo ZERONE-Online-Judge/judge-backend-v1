@@ -421,6 +421,5 @@ def build_sitemap_xml() -> str:
 
 def build_robots_txt() -> str:
     return "\n".join([
-        "User-agent: *", "Allow: /", "Disallow: /api/", "Disallow: /minio/",
-        "Disallow: /minio-console/", "", f"Sitemap: {public_origin()}/sitemap.xml", "",
+        "User-agent: *", "Allow: /", "", f"Sitemap: {public_origin()}/sitemap.xml", "",
     ])
