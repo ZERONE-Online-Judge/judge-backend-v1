@@ -65,15 +65,6 @@ CORE_PAGES = {
         "description": "ZOJ 채점 서버의 연결 상태를 확인하세요. 서버 연결 정보가 주기적으로 갱신되며, 코드 제출부터 결과 확인까지의 채점 과정도 안내합니다.",
         "paragraphs": ["채점 서버의 연결 상태를 주기적으로 확인합니다. 내 코드의 진행 상황과 결과는 대회 채점현황에서 확인할 수 있습니다."],
     },
-    "/support": {
-        "title": "대회 참가 안내",
-        "heading": "ZOJ 지원 안내",
-        "description": "ZOJ 이용안내, 대회 참가 규정, 로그인과 코드 제출에 관한 도움말을 확인하세요. 개인정보 처리 안내와 서비스 문의도 지원 안내에서 찾을 수 있습니다.",
-        "paragraphs": [
-            "대회에 등록한 이메일로 로그인하면 내 대회에서 참가할 대회를 확인할 수 있습니다.",
-            "문제 열람, 코드 제출, 채점 결과와 스코어보드 확인 방법, 대회 규정과 개인정보 처리 안내를 제공합니다. 서비스 문의도 이곳에서 접수할 수 있습니다.",
-        ],
-    },
     "/support/rules": {
         "title": "대회 규칙",
         "heading": "대회 참가 규정",
@@ -133,7 +124,7 @@ NAVIGATION_LINKS = [
     {"href": "/contests", "label": "대회 목록"},
     {"href": "/notices", "label": "공지사항"},
     {"href": "/judge-status", "label": "채점 안내"},
-    {"href": "/support", "label": "지원 안내"},
+    {"href": "/support/help", "label": "대회 도움말"},
 ]
 
 
@@ -333,10 +324,7 @@ def _format_time(value: datetime) -> str:
 def build_page_metadata(requested_path: str) -> dict:
     path = normalize_seo_path(requested_path)
     if path in CORE_PAGES:
-        breadcrumbs = None
-        if path.startswith("/support/"):
-            breadcrumbs = [("/support", "지원 안내"), (path, CORE_PAGES[path]["heading"])]
-        metadata = _page(path, **CORE_PAGES[path], breadcrumbs=breadcrumbs)
+        metadata = _page(path, **CORE_PAGES[path])
         if path == "/":
             origin = public_origin()
             metadata["structured_data"].extend([
@@ -356,12 +344,12 @@ def build_page_metadata(requested_path: str) -> dict:
                 {"href": f"/notices/{quote(notice.service_notice_id, safe='')}", "label": plain_text(notice.title, 160)}
                 for notice in store.service_notices.values()
             ] + metadata["links"]
-        if path == "/support" or path.startswith("/support/"):
+        if path.startswith("/support/"):
             metadata["links"] = [
                 {"href": support_path, "label": support_page["heading"]}
                 for support_path, support_page in CORE_PAGES.items()
-                if support_path == "/support" or support_path.startswith("/support/")
-            ] + metadata["links"]
+                if support_path.startswith("/support/")
+            ] + [link for link in metadata["links"] if not link["href"].startswith("/support/")]
         return metadata
 
     contest_match = re.fullmatch(r"/contests/([^/]+)", path)

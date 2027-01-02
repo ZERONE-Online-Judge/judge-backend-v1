@@ -86,6 +86,17 @@ def test_support_tabs_have_distinct_canonicals_and_preserve_legacy_links(tab):
     assert f"https://zoj.kr/support/{tab}" in sitemap_locations()
 
 
+def test_retired_participation_guide_is_absent_from_navigation_and_sitemap():
+    retired = {"/support", "/support/guide"}
+    assert not {f"https://zoj.kr{path}" for path in retired}.intersection(sitemap_locations())
+    for path in CORE_PAGES:
+        page = build_page_metadata(path)
+        assert not retired.intersection(link["href"] for link in page["links"])
+        for item in page["structured_data"]:
+            for crumb in item.get("itemListElement", []):
+                assert crumb["item"].removeprefix("https://zoj.kr") not in retired
+
+
 def test_query_parameters_and_fragments_never_pollute_canonical():
     metadata = build_page_metadata("/about/?utm_source=test&access_token=secret#details")
     assert metadata["path"] == "/about"

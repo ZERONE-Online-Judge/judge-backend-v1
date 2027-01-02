@@ -165,6 +165,13 @@ def test_author_text_cannot_break_out_of_html_or_inline_json():
     assert len(parsed.select("script")) == 3  # The app bundle and two safe JSON blocks.
 
 
+@pytest.mark.parametrize("path", ["/support", "/support/", "/support?tab=guide", "/support/guide", "/support/guide/"])
+def test_retired_participation_guide_returns_404(html_client, path):
+    response = request_page(html_client, path, follow_redirects=False)
+    assert response.status_code == 404
+    assert "noindex" in response.headers["x-robots-tag"]
+
+
 def test_missing_and_nonpublic_contests_have_the_same_generic_404(html_client):
     client, _, public_store = html_client
     public_store.contests = {"secret": SimpleNamespace(title="HIDDEN CONTEST SECRET", overview="SECRET OVERVIEW")}
