@@ -96,7 +96,7 @@ server successfully serves 87,322 requests in twenty seconds.
   allow more recovery time rather than interpreting 429/503 as a successful save.
 - The final stream run lasted three minutes. This is not an hours-long soak.
   A browser population of 1,000 users is not the same as 1,000 requests/s.
-- Host-side PVE affinity could not be read because browser access was denied
+- Host-side CPU affinity could not be read because browser access was denied
   by the tool. The measured guest has 14 vCPUs; no host affinity changes are
   claimed. Guest CPU-steal samples alone do not prove physical-core exclusivity.
 - One comparison overlapped a profiler and two setup attempts had controller

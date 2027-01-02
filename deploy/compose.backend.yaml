@@ -43,7 +43,7 @@ services:
     logging: *app-logging
     image: nginx:stable
     ports:
-      - "10.10.10.110:6443:443"
+      - "${JUDGE_GATEWAY_BIND_ADDRESS:?Set JUDGE_GATEWAY_BIND_ADDRESS}:6443:443"
     volumes:
       - ./judge-tls:/etc/nginx/conf.d:ro
       - ./nginx:/etc/nginx/shared:ro

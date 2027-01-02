@@ -80,7 +80,7 @@ Editor 운영 워커는 EDITOR_EXECUTION_TRANSPORT=agent로 실행하며 Docker 
 마운트하지 않습니다. 로컬 개발과 기존 격리 회귀 테스트에서만 local 모드를
 사용합니다. 배포 전에 실제 실행 가능한 Editor 노드가 있는지 확인해야 합니다.
 
-내부 연결은 기존 `https://10.10.10.110:6443/api`와 CA 검증을 유지합니다.
+배포 환경에서 지정한 API 주소를 사용하고 CA 인증서를 검증합니다.
 `JUDGE_OBJECT_URL_ORIGINS`는 기존 공용 MinIO URL을 이 내부 주소로 매핑합니다.
 제작 산출물 전용 내부 경로만 128MiB를 허용하고 다른 judge 요청은 4MiB를
 유지합니다. 구버전 에이전트는 기존 최종 판정만 받을 수 있고 제작 실행을

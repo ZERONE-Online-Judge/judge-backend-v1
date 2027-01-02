@@ -128,84 +128,6 @@ of `RESEND_API_KEY` and `MAIL_DELIVERY_PROVIDER=resend`.
 Before rolling back to direct delivery, let shared receipts reconcile.
 Leave accepted deliveries in their existing state to prevent duplicate sends.
 
-### Private route to SSO
-
-Keep `SSO_API_URL=https://sso.zoj.kr/api` so TLS checks the SSO hostname.
-If the Contest host must use the private TLS ingress, create the optional
-`deploy/env/compose.override.yaml` on the Contest host and replace the IP
-placeholder with the ingress address:
-
-```yaml
-x-sso-ingress: &sso-ingress
-  extra_hosts:
-    sso.zoj.kr: "<private-ingress-ip>"
-services:
-  api-blue: *sso-ingress
-  api-green: *sso-ingress
-  mail-worker: *sso-ingress
-```
-
-Both deploy scripts load this file when present. For manual Compose commands,
-pass `-f deploy/compose.backend.yaml -f deploy/env/compose.override.yaml`.
-Check the merged configuration with `config --quiet` before deployment.
-The private ingress must accept HTTPS for `sso.zoj.kr` on port 443 from the
-Contest containers. Remove the override and redeploy to restore DNS routing.
-
-### Core Judge relay
-
-Apply migration `0075_core_judge_dispatch` before enabling the relay. The
-`CORE_JUDGE_API_URL` ends in `/api`, and `CORE_JUDGE_TOKEN` matches Core's
-Contest client key. Generate a separate random `CORE_JUDGE_WORKER_SECRET`
-for the private Contest dispatcher. Start one relay instance alongside the
-Contest API with the `core-judge` profile.
-
-```bash
-docker compose -f deploy/compose.backend.yaml --profile core-judge up -d core-judge-worker
-```
-
-Set `COMPOSE_PROFILES=core-judge` in the Compose project environment for
-recurring deployments. The blue-green preflight counts the relay's Postgres
-pool, and the deployment refreshes its container after the API passes health
-checks.
-
-The relay caches Core's eligible Contest agent count in Redis for the public
-judge status. The relay itself is excluded from the physical node count.
-
-For a private CA, place the CA certificate at `deploy/env/core-judge-ca.crt`
-and set `CORE_JUDGE_CA_FILE=/certs/core-judge-ca.crt` in `deploy/env/backend.env`.
-Merge the following mount into the optional `deploy/env/compose.override.yaml`
-alongside any existing overrides. Both API colors query prepared bundle
-status, and the bundle worker prepares disk bundles through Core. All four
-services must receive the CA. Each verifies the HTTPS hostname or IP against
-the Core certificate. The deployment preflight rejects missing CA mounts.
-
-```yaml
-services:
-  core-judge-worker: &core-judge-tls
-    volumes:
-      - type: bind
-        source: ./env/core-judge-ca.crt
-        target: /certs/core-judge-ca.crt
-        read_only: true
-        bind:
-          create_host_path: false
-  api-blue: *core-judge-tls
-  api-green: *core-judge-tls
-  bundle-worker: *core-judge-tls
-```
-
-Merge these volumes with existing per-service volumes; do not replace other
-required mounts. After changing the override, recreate the active API and
-bundle worker as well as the relay. Confirm bundle status through the API,
-not only through a maintenance command in the relay container.
-
-When these settings are enabled, legacy judge nodes stop claiming new
-Contest submissions while continuing to report in-flight results. The relay
-records a local dispatch, copies immutable judge data to Core, and applies
-outcomes using the existing Contest score and staged rejudge logic. During
-rollback, allow the relay and old in-flight work to drain before unsetting
-all three Core parameters and restoring the legacy agent configuration.
-
 ## 4. Blue-Green API Deploy
 
 Nginx proxies `/api` to `api_backend`, which is defined by `deploy/nginx/api-upstream.conf`.
@@ -366,67 +288,14 @@ Nginx 컨테이너가 한 번 재생성됩니다.
 SEO 엔드포인트가 없는 이전 API로 롤백할 때에는 Nginx의 HTML 전달 설정도
 함께 이전 버전으로 복구한 뒤 문법 검사와 리로드를 진행해야 합니다.
 
-## Judge credentials and private API
+## Deployment settings
 
-Judge nodes must be provisioned by an administrator before their first connection.
-`POST /api/internal/judge/nodes/register` only authenticates an existing, enabled
-node; it cannot create credentials. Existing enrolled nodes retain their IDs and
-secrets on upgrade. Offline nodes are retained instead of losing their identity.
-Review the existing registry before rollout and revoke any unrecognized entry.
-
-Run these commands on the backend host, substituting the active API color:
-
-```bash
-cd /home/zoj/zerone-online-judge/backend-v1
-color=$(sh deploy/bluegreen.sh active)
-docker compose -f deploy/compose.backend.yaml exec "api-$color" python -m app.tools.judge_nodes list
-docker compose -f deploy/compose.backend.yaml exec "api-$color" python -m app.tools.judge_nodes provision zoj-judge-agent-06 --slots 10
-```
-
-Provisioning and `rotate NAME` prompt for a secret without echoing it. Use a unique,
-random secret of at least 32 characters per node and configure the same value as
-`JUDGE_NODE_SECRET` on that node. Do not pass secrets in shell arguments or tickets.
-An already provisioned name is never overwritten. `revoke NAME` immediately denies
-new operations and requeues outstanding work; `rotate NAME` also invalidates
-outstanding leases. `enable NAME` re-enables the current credential. The CLI has no
-public HTTP equivalent. Nodes removed by older versions must be provisioned once
-again; this includes powered-off nodes 6 and 7 if absent from `list`.
-
-All judge operations require an enabled node secret. Only the assigned node can
-update a running job with its current, unexpired lease. Final results invalidate
-the lease, and progress requests cannot set final verdicts. Concurrent writes are
-serialized in PostgreSQL. Approved workers remain trusted to execute the judge
-correctly: a stolen worker secret or compromised approved VM still requires
-revocation and investigation; this protocol does not attest computation.
-
-The main and test Nginx virtual hosts deny `/api/internal/judge/` entirely.
-The private TLS gateway accepts only TCP peers `10.10.10.111` through
-`10.10.10.117`. Supplied forwarding headers do not grant access.
-Keep backend container port 8000 unexposed, and do not enable broad
-`set_real_ip_from` rules on these proxies.
-
-The `judge-gateway` service serves `https://10.10.10.110:6443/api` and signed
-`/minio/` downloads with TLS 1.2/1.3, bound only to the LAN address. Its server key
-is generated once by `deploy/init-judge-tls.sh` in ignored `deploy/env/judge-tls/`.
-Never distribute `server.key`. Install the public `server.crt` into authorized
-agent containers over a trusted channel; use the agent repository's
-`deploy/use-internal-tls.sh` for the current installation. The rollout verifies
-both the server certificate and IP address, then preserves normal Python TLS
-verification. Do not use insecure TLS options.
-
-HTTP port 6001 no longer accepts judge credentials, including from agent IPs.
-All active nodes must use 6443 before installing this configuration. Returning
-offline nodes must also install trusted TLS before reconnecting. Historical
-agent rollback scripts that restore HTTP settings require an updated TLS
-configuration; HTTP credential transport must not be re-enabled as a fallback.
-The deployment reloads both proxies before the old API is stopped.
-
-Certificates expire after one year. Monitor with
-`openssl x509 -checkend 2592000 -noout -in deploy/env/judge-tls/server.crt`.
-Before renewal, distribute trust for the replacement certificate to all active
-and returning nodes, then replace the server key/certificate and reload the
-judge gateway. Existing keys are never silently regenerated. The pinned agent
-wrapper must be updated for a new server certificate.
+Set `JUDGE_GATEWAY_BIND_ADDRESS` in the untracked `deploy/.env` before starting
+Compose. Install the operator-provided `agents.inc` and `editor.inc` files in
+`deploy/env/judge-tls/` alongside the certificate and key. Each file contains
+only approved Nginx allow directives. Keep these files out of version control.
+Validate the configuration with `nginx -t` before reloading. Keep TLS
+certificate verification enabled and renew certificates before expiry.
 
 Validation:
 

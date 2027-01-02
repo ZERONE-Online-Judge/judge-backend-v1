@@ -1,7 +1,7 @@
 # Editor access notifications
 
 The existing private Editor ingress accepts `POST /api/editor/mail/access`.
-Editor uses its configured shared-login bridge key and CA over internal TLS;
+Editor uses its configured shared-login bridge key and CA over TLS;
 no additional SMTP credentials or network route are required. This endpoint
 uses the separate HMAC purpose `zoj-editor-access-mail-v1`. Login, package,
 and legacy OTP-mail signatures cannot be reused here.

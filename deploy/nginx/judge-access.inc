@@ -1,13 +1,7 @@
 # Use the TCP peer, never a client-supplied X-Forwarded-For header.
-# Restrict the privileged judge API on the private TLS gateway.
+# Restrict the privileged judge API on the TLS gateway.
 location ^~ /api/internal/judge/editor-tasks/ {
-    allow 10.10.10.111;
-    allow 10.10.10.112;
-    allow 10.10.10.113;
-    allow 10.10.10.114;
-    allow 10.10.10.115;
-    allow 10.10.10.116;
-    allow 10.10.10.117;
+    include /etc/nginx/judge-tls/agents.inc;
     deny all;
     client_max_body_size 768m;
     proxy_request_buffering off;
@@ -22,15 +16,9 @@ location ^~ /api/internal/judge/editor-tasks/ {
 }
 
 # Use the TCP peer, never a client-supplied X-Forwarded-For header.
-# Restrict the privileged judge API on the private TLS gateway.
+# Restrict the privileged judge API on the TLS gateway.
 location ^~ /api/internal/judge/ {
-    allow 10.10.10.111;
-    allow 10.10.10.112;
-    allow 10.10.10.113;
-    allow 10.10.10.114;
-    allow 10.10.10.115;
-    allow 10.10.10.116;
-    allow 10.10.10.117;
+    include /etc/nginx/judge-tls/agents.inc;
     deny all;
     # Single-input reference reports retain up to 128 MiB of stdout.
     # Allow its base64 encoding and metadata; application validation keeps

@@ -1,7 +1,7 @@
 {
   "version": "zoj-judge-environment-2026-12-04-v3",
   "as_of": "2026-12-04",
-  "source": "Read-only pve01 host/DMI, persistent judge CPU policy and live Core/agent inspection",
+  "source": "Read-only host/DMI, persistent judge CPU policy and live Core/agent inspection",
   "host": {
     "cpu_model": "AMD EPYC 7452 32-Core Processor",
     "cpu_sockets": 2,
@@ -10,7 +10,7 @@
     "memory_effective_rate_mt_s": 2933,
     "clock_policy": {
       "target_mhz": 2000,
-      "source": "pve01 acpi-cpufreq min=max 2000000kHz and per-policy boost=0 for 48 dedicated judge SMT threads",
+      "source": "acpi-cpufreq min=max 2000000kHz and per-policy boost=0 for 48 dedicated judge SMT threads",
       "host_policy_independently_verified": true,
       "applies_to": "judge hardware threads only",
       "dedicated_judge_physical_cores": 24,

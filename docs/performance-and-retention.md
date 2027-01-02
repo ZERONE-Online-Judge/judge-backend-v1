@@ -78,7 +78,7 @@ Redis stores derived results only; a cache failure falls back to database reads.
   traffic do not consume this budget. Operator archive routes retain their own
   existing configuration. Align the overload CORS allowlist in
   `nginx-global/nginx.conf` with application CORS settings when adding a web origin.
-  Nginx and the private gateway also rotate Docker logs at 10 MiB, three files.
+  Nginx and the gateway also rotate Docker logs at 10 MiB, three files.
   The main web configuration is directory-mounted at `/etc/nginx/zoj`; atomic
   Git file replacements are visible to subsequent validated Nginx reloads.
   The rate budget is per proxy instance; recalculate it before adding replicas.
