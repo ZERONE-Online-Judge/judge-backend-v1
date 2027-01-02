@@ -63,3 +63,14 @@ restic --no-lock restore "$SNAPSHOT" --verify --target "$NEW_EMPTY_PATH"
 MinIO는 `deploy_minio_data` 하위 전체, 패키지는 `deploy_package_operations`,
 설정은 `config`를 사용한다. 서비스 시작 전 재실행 위험이 있는 큐를 확인하고
 파일 참조, 채점 결과, 대회별 접근 권한을 점검한 뒤 전환한다.
+
+## 백업 현황
+
+PostgreSQL 내보내기와 같은 스냅샷에서 대회별 목록과 건수를 읽어
+`database/inventory.json`에 저장한다. 삭제 상태인 대회도 포함한다.
+복원 검사에서 이 파일이 있으면 복원한 대회, 문제, 제출 건수를 대조한다.
+스냅샷을 읽을 수 있을 때만 `last-success`를 교체한다. 최근 성공 8건의
+요약과 최신 백업의 대회명, 삭제 여부, 팀·문제·제출 건수를 보관한다.
+`progress.json`은 실행 중인 단계와 Restic이 보고한 처리량을 담는다.
+저장 작업이 11분을 초과하면 해당 실행의 컨테이너만 정리하고 실패로 기록한다.
+이 디렉터리에서 `python3 -m unittest test_backup`으로 동작을 점검한다.
