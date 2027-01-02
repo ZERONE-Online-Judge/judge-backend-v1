@@ -13,6 +13,10 @@ from starlette.concurrency import run_in_threadpool
 from app.services.submission_status import (PENDING, read_status_snapshot,
     submission_versions, wait_for_submission_changes)
 from app.database import status_session
+from app.statement_notes import Locale, Notebook
+from app.orm_models import StatementNotesRow
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from app.services.scoreboard_response import scoreboard_response
 
 from app.models import ContestResourceAccess, ContestStatus, SubmissionStatus, now_utc
@@ -1138,3 +1142,48 @@ def division_scoreboard(contest_id: str, division_id: str, request: Request):
 async def wait_division_scoreboard(contest_id: str, division_id: str, request: Request, wait_seconds: int = 5):
     await asyncio.sleep(max(0, min(wait_seconds, 10)))
     return await run_in_threadpool(division_scoreboard, contest_id, division_id, request)
+
+
+def _notes_owner(request, contest_id, problem_id, response):
+    response.headers["Cache-Control"] = "private, no-store"
+    problem = store.get_problem(problem_id)
+    if not problem or problem.contest_id != contest_id:
+        raise not_found()
+    participant, _, account = _allow_problem_view(request, contest_id, problem.division_id)
+    if not account or (participant and participant.get("is_preview")):
+        if not bearer_token(request):
+            raise authentication_required("메모를 사용하려면 로그인해 주세요.")
+        raise AppError(403, "notes_account_required", "메모를 사용하려면 통합 로그인해 주세요.")
+    return account
+
+
+@router.get("/contests/{contest_id}/problems/{problem_id}/notes/{locale}")
+@request_database
+def read_notes(contest_id: str, problem_id: str, locale: Locale, request: Request, response: Response):
+    owner = _notes_owner(request, contest_id, problem_id, response)
+    with store._session() as db:
+        row = db.get(StatementNotesRow, (owner, problem_id, locale))
+        return ok(request, {"entries": row.entries, "revision": row.revision} if row else {"revision": 0, "entries": []})
+
+
+@router.put("/contests/{contest_id}/problems/{problem_id}/notes/{locale}")
+@request_database
+def update_notes(contest_id: str, problem_id: str, locale: Locale, body: Notebook, request: Request, response: Response):
+    owner = _notes_owner(request, contest_id, problem_id, response)
+    conflict = AppError(409, "notes_conflict", "다른 화면에서 메모가 변경되었습니다.")
+    entries = body.model_dump()["entries"]
+    with store._session() as db:
+        if body.revision == 0:
+            db.add(StatementNotesRow(account_id=owner, problem_id=problem_id, locale=locale, revision=1, entries=entries))
+        else:
+            result = db.execute(update(StatementNotesRow).filter_by(
+                account_id=owner, problem_id=problem_id, locale=locale, revision=body.revision
+            ).values(revision=body.revision + 1, entries=entries))
+            if result.rowcount != 1:
+                raise conflict
+        try:
+            db.commit()
+        except IntegrityError as error:
+            db.rollback()
+            raise conflict from error
+    return ok(request, {"revision": body.revision + 1})

@@ -206,3 +206,24 @@ def test_filters_and_current_visibility_preserve_saved_history(history):
     assert c['client'].get(c['path'], headers=c['auth']).status_code == 404
     assert c['client'].get(c['path'] + '/' + sid, headers=c['auth']).status_code == 404
     assert store.get_owned_mock_submission(c['cid'], sid, c['owner']['account_id']).source_code == 'print(42)'
+
+
+def test_statement_notes_are_account_and_language_scoped(history):
+    c = history
+    api = c['client']
+    path = c['create'].removesuffix('/mock-submissions') + '/notes/ko'
+    entry = dict(id='1'*32, quote='입력', start=0, prefix='', suffix='', color='#ffd588', memo='private')
+    body = dict(revision=0, entries=[entry])
+    auth = c['auth']
+    assert api.get(path).status_code == 401
+    first = api.put(path, headers=auth, json=body)
+    assert first.status_code == 200, first.text
+    assert api.put(path, headers=auth, json=body).status_code == 409
+    assert api.get(path, headers=auth).json()['data'] == dict(body, revision=1)
+    assert api.get(path[:-2]+'en', headers=auth).json()['data']['entries'] == []
+    assert api.put(path, headers=auth, json=dict(revision=1, entries=[dict(entry, color="invalid")])).status_code == 422
+    _, other = c['second_account']()
+    assert api.get(path, headers=other).json()['data']['entries'] == []
+    assert api.put(path, headers=other, json=dict(revision=1,entries=[])).status_code == 409
+    c["switch"](c["owner"])
+    assert api.put(path, headers=auth, json=dict(revision=1, entries=[])).json()['data']['revision'] == 2

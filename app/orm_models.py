@@ -981,3 +981,13 @@ class CertificationEventRow(Base):
     kind: Mapped[str] = mapped_column(String(24))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True, nullable=True)
+
+
+class StatementNotesRow(Base):
+    __tablename__ = "statement_notes"
+
+    account_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    problem_id: Mapped[str] = mapped_column(ForeignKey("problems.problem_id", ondelete="CASCADE"), primary_key=True)
+    locale: Mapped[str] = mapped_column(String(100), primary_key=True)
+    revision: Mapped[int] = mapped_column(BigInteger)
+    entries: Mapped[list] = mapped_column(JSON)
